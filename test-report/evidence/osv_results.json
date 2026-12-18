@@ -1,0 +1,55 @@
+{
+  "packages": 254,
+  "hits": [
+    {
+      "name": "libsqlite3-sys",
+      "version": "0.35.0",
+      "vulns": [
+        {
+          "id": "RUSTSEC-2026-0459",
+          "modified": "2026-11-17T13:41:05.770775Z"
+        }
+      ]
+    }
+  ],
+  "details": {
+    "RUSTSEC-2026-0459": {
+      "summary": "`libsqlite3-sys` via C SQLite CVE-2026-119375",
+      "severity": [
+        {
+          "type": "CVSS_V4",
+          "score": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+        }
+      ],
+      "aliases": [
+        "BIT-sqlite-2026-119375",
+        "CVE-2026-119375",
+        "GHSA-72w2-rjgg-q729",
+        "RUSTSEC-2026-0502"
+      ],
+      "published": "2026-10-30T12:00:00Z",
+      "affected": [
+        {
+          "package": {
+            "name": "libsqlite3-sys",
+            "ecosystem": "crates.io",
+            "purl": "pkg:cargo/libsqlite3-sys"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {
+                  "introduced": "0.6.0"
+                },
+                {
+                  "fixed": "0.39.0"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

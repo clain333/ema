@@ -1,0 +1,6 @@
+base {'nodes': 2562, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}
+PASS modal 20x no DOM/listener growth {'base': {'nodes': 2562, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}, 'after': {'nodes': 2563, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}}
+PASS drawer 20x no DOM/listener growth {'before': {'nodes': 2563, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}, 'after': {'nodes': 2563, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}}
+PASS inspector 20x no DOM/listener growth {'before': {'nodes': 2563, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}, 'after': {'nodes': 2563, 'listeners': 63, 'documents': 1, 'heap': 0, 'modal_children': 0, 'overlay': 0}}
+large history {'session_id': '2df77390d58c30b507a77c922c610e96', 'db_messages': 120, 'rendered_msgs': 50, 'load_ms': 1205.4, 'nodes': 3581, 'listeners': 81}
+PASS large history loads and renders messages {'session_id': '2df77390d58c30b507a77c922c610e96', 'db_messages': 120, 'rendered_msgs': 50, 'load_ms': 1205.4, 'nodes': 3581, 'listeners': 81}

@@ -1,0 +1,12 @@
+backup resp {'config_download_url': '/api/db/backup/ema-backup-1797587638401-config.db', 'config_filename': 'ema-backup-1797587638401-config.db', 'download_url': '/api/db/backup/ema-backup-1797587638401.db', 'filename': 'ema-backup-1797587638401.db'}
+download status 200 31825920 200 98304
+backup counts {'sessions': 73, 'messages': 1420, 'llm_calls': 733, 'role_runs': 13, 'provenance': 94, 'quick_check': 'ok'} before {'sessions': 73, 'messages': 1420, 'llm_calls': 733, 'role_runs': 13, 'provenance': 94, 'quick_check': 'ok'}
+backup config tables {'config': 10, 'mcp_servers': 1, 'prompt_segments': 4, 'skills': 0, 'proxies': 0, 'projects': 1}
+restored ready True
+restored login 200
+restored sessions status 5
+Traceback (most recent call last):
+  File "/tmp/ema-verify/backup_restore_test.py", line 44, in <module>
+    print('restored messages status',msgs.status_code, 'n=',len(msgs.json().get('messages',[])) if msgs.status_code==200 else msgs.text[:200])
+                                                                ^^^^^^^^^^^^^^^
+AttributeError: 'list' object has no attribute 'get'

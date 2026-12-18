@@ -1,0 +1,11 @@
+/target
+/ema.db
+/ema.db-wal
+/ema.db-shm
+/ema-config.db
+/ema-config.db-wal
+/ema-config.db-shm
+/ema.log
+/pid
+/ema-src.zip
+.env

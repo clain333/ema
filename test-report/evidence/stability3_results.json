@@ -1,0 +1,518 @@
+{
+  "duration_s": 143.2,
+  "counts": {
+    "api_calls": 351,
+    "prompts": 351,
+    "mcps": 7,
+    "aborts": 4,
+    "ws_connects": 1,
+    "reconnects": 3,
+    "errors": 0
+  },
+  "errors": [],
+  "samples": [
+    {
+      "tag": "start",
+      "ts": 1797587757.952904,
+      "rss": 40558592,
+      "cpu": 0.0,
+      "threads": 7,
+      "fds": 20,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 44396544,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t5",
+      "ts": 1797587763.163729,
+      "rss": 40685568,
+      "cpu": 10.9,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 45752320,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t10",
+      "ts": 1797587768.4239635,
+      "rss": 40718336,
+      "cpu": 12.7,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 45752320,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t15",
+      "ts": 1797587773.4608967,
+      "rss": 40747008,
+      "cpu": 12.7,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 46366720,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t20",
+      "ts": 1797587778.517047,
+      "rss": 40747008,
+      "cpu": 12.5,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 47022080,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t25",
+      "ts": 1797587783.5876367,
+      "rss": 40783872,
+      "cpu": 14.6,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 47022080,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t30",
+      "ts": 1797587788.8896253,
+      "rss": 40783872,
+      "cpu": 14.7,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 47796224,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t36",
+      "ts": 1797587794.1542745,
+      "rss": 40783872,
+      "cpu": 17.1,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 48627712,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t41",
+      "ts": 1797587799.1820147,
+      "rss": 40796160,
+      "cpu": 17.5,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 49553408,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t46",
+      "ts": 1797587804.5014768,
+      "rss": 40837120,
+      "cpu": 18.0,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 50470912,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t51",
+      "ts": 1797587809.7312477,
+      "rss": 40837120,
+      "cpu": 18.9,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 50470912,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t56",
+      "ts": 1797587814.669515,
+      "rss": 40841216,
+      "cpu": 19.0,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 51519488,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t70",
+      "ts": 1797587828.8840442,
+      "rss": 40865792,
+      "cpu": 6.3,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 52678656,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t75",
+      "ts": 1797587833.828457,
+      "rss": 40873984,
+      "cpu": 20.2,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 53735424,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t81",
+      "ts": 1797587839.108434,
+      "rss": 40873984,
+      "cpu": 21.6,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 54996992,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t86",
+      "ts": 1797587844.3981783,
+      "rss": 40935424,
+      "cpu": 22.3,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 56156160,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t100",
+      "ts": 1797587859.1755047,
+      "rss": 41385984,
+      "cpu": 7.2,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 57348096,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t105",
+      "ts": 1797587863.8677359,
+      "rss": 41385984,
+      "cpu": 23.2,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 57348096,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t111",
+      "ts": 1797587869.1508923,
+      "rss": 41443328,
+      "cpu": 25.4,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 58712064,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "t116",
+      "ts": 1797587874.1481576,
+      "rss": 41451520,
+      "cpu": 24.8,
+      "threads": 7,
+      "fds": 22,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 60129280,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    },
+    {
+      "tag": "end",
+      "ts": 1797587900.9907756,
+      "rss": 41451520,
+      "cpu": 3.5,
+      "threads": 7,
+      "fds": 20,
+      "children": [
+        [
+          2517094,
+          "python3",
+          "sleeping"
+        ]
+      ],
+      "log_bytes": 766,
+      "db_bytes": {
+        "ema.db": 61460480,
+        "ema.db-wal": 4239512,
+        "ema-config.db": 98304,
+        "ema-config.db-wal": 304912
+      }
+    }
+  ],
+  "diag": {
+    "bad_messages": 0,
+    "cache_hit_ratio": 0.7349162993211996,
+    "cache_warn_ratio": 0.30000001192092896,
+    "cached_tokens": 108700,
+    "compact_boundary_misses": 1,
+    "compact_boundary_prompt_tokens": 20,
+    "keep_llm_raw": true,
+    "mcp_servers": 1,
+    "non_loopback": false,
+    "orphan_roles": 0,
+    "prompt_tokens": 147908,
+    "retention_days": 0,
+    "schema_version": 64,
+    "sessions": 87,
+    "version": "1.1.0"
+  },
+  "quick_check": {
+    "ema.db": "ok",
+    "ema-config.db": "ok"
+  },
+  "rss_min": 40558592,
+  "rss_max": 41451520,
+  "rss_start": 40558592,
+  "rss_end": 41451520,
+  "fds": [
+    20,
+    22
+  ],
+  "threads": [
+    7
+  ],
+  "children_set": [
+    [
+      [
+        2517094,
+        "python3",
+        "sleeping"
+      ]
+    ]
+  ]
+}

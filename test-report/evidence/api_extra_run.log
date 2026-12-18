@@ -1,0 +1,15 @@
+PASS EX01 project create temp {'file_count': 0, 'project': {'created_at': 1797588144393, 'id': '9a6280a62bf3935d', 'root': '/tmp/ema-verify/ws3', 'session_count': 0}}
+PASS EX02 session create temp project {'id': '7596f2ca80ab1807b43de9b2c254644a', 'kind': 'root', 'parent_session_id': None, 'project_id': '9a6280a62bf3935d', 'cwd': '/tmp/ema-verify/ws3', 
+PASS EX03 project clear sessions {'deleted': 1, 'ok': True}
+PASS EX04 cleared session gone {"code":"EMA_NOT_FOUND","message":"session 7596f2ca80ab1807b43de9b2c254644a"}
+PASS EX05 project prompt create {'id': 'a157673812c1351d2cae40ad1d98f8d4', 'scope': 'project', 'project_id': '9a6280a62bf3935d', 'position': 10, 'title': 'proj seg', 'tag': 'proj', '
+PASS EX06 project prompt inherit replace 4
+PASS EX07 project prompt clear []
+PASS EX08 project prompt reset defaults 4
+PASS EX09 mcp server create temp {'id': '962da0f9427b475c834b006d674e3f5c', 'name': 'mcp-temp-delete', 'description': '', 'transport': 'stdio', 'command': 'python3', 'args': ['/tmp/em
+PASS EX10 mcp server delete {'ok': True}
+PASS EX11 deleted mcp absent 1
+PASS EX12 llm call detail {'cache_hit_ratio': None, 'cached_tokens': None, 'compact_boundary': False, 'completion_tokens': 5, 'created_at': 179758
+PASS EX13 session clear llm calls {"ok":true}
+PASS EX14 temp project delete {'ok': True, 'root': '/tmp/ema-verify/ws3'}
+SUMMARY {'PASS': 14, 'FAIL': 0}

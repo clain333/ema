@@ -1,0 +1,97 @@
+R0_baseline {'rss': 21594112, 'threads': 7, 'fds': 20, 'fd_types': {'file': 9, 'anon': 4, 'socket': 5, 'pipe': 2}, 'tcp_established': 1} children [(2517094, 'sleeping')] rows {'sessions': 24, 'messages': 281, 'llm_calls': 149, 'provenance': 39, 'role_runs': 4} orphan 0
+R1 {'rss': 21774336, 'threads': 7, 'fds': 20, 'fd_types': {'file': 9, 'anon': 4, 'socket': 5, 'pipe': 2}, 'tcp_established': 1} children [(2517094, 'sleeping')] rows {'sessions': 30, 'messages': 321, 'llm_calls': 169, 'provenance': 43, 'role_runs': 4} orphan 0
+R2 {'rss': 22175744, 'threads': 7, 'fds': 20, 'fd_types': {'file': 9, 'anon': 4, 'socket': 5, 'pipe': 2}, 'tcp_established': 1} children [(2517094, 'sleeping')] rows {'sessions': 36, 'messages': 361, 'llm_calls': 189, 'provenance': 47, 'role_runs': 4} orphan 0
+R3 {'rss': 22245376, 'threads': 7, 'fds': 20, 'fd_types': {'file': 9, 'anon': 4, 'socket': 5, 'pipe': 2}, 'tcp_established': 1} children [(2517094, 'sleeping')] rows {'sessions': 42, 'messages': 401, 'llm_calls': 209, 'provenance': 51, 'role_runs': 4} orphan 0
+R4 {'rss': 22355968, 'threads': 7, 'fds': 20, 'fd_types': {'file': 9, 'anon': 4, 'socket': 5, 'pipe': 2}, 'tcp_established': 1} children [(2517094, 'sleeping')] rows {'sessions': 48, 'messages': 441, 'llm_calls': 229, 'provenance': 55, 'role_runs': 4} orphan 0
+SUMMARY {
+  "rss_delta": 761856,
+  "rss_by_round": [
+    21594112,
+    21774336,
+    22175744,
+    22245376,
+    22355968
+  ],
+  "threads": [
+    7,
+    7,
+    7,
+    7,
+    7
+  ],
+  "fds": [
+    20,
+    20,
+    20,
+    20,
+    20
+  ],
+  "children": [
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "orphan_roles": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "mcp_child_pids": [
+    [
+      2517094
+    ],
+    [
+      2517094
+    ],
+    [
+      2517094
+    ],
+    [
+      2517094
+    ],
+    [
+      2517094
+    ]
+  ],
+  "db_rows": [
+    {
+      "sessions": 24,
+      "messages": 281,
+      "llm_calls": 149,
+      "provenance": 39,
+      "role_runs": 4
+    },
+    {
+      "sessions": 30,
+      "messages": 321,
+      "llm_calls": 169,
+      "provenance": 43,
+      "role_runs": 4
+    },
+    {
+      "sessions": 36,
+      "messages": 361,
+      "llm_calls": 189,
+      "provenance": 47,
+      "role_runs": 4
+    },
+    {
+      "sessions": 42,
+      "messages": 401,
+      "llm_calls": 209,
+      "provenance": 51,
+      "role_runs": 4
+    },
+    {
+      "sessions": 48,
+      "messages": 441,
+      "llm_calls": 229,
+      "provenance": 55,
+      "role_runs": 4
+    }
+  ]
+}

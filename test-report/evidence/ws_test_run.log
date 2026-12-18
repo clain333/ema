@@ -1,0 +1,30 @@
+PASS WS01 unauthenticated ws rejected 
+PASS WS02 hello 
+PASS WS03 ping/pong 
+PASS WS04 subscribe snapshot 
+PASS WS05 prompt stream completes 
+PASS WS06 prompt ack has run_id 
+PASS WS07 bash tool chain 
+PASS WS08 tool result answered 
+PASS WS09 AI policy deny blocks bash 
+PASS WS10 ask approval user deny 
+PASS WS11 ask approval user allow 
+PASS WS12 abort slow run 
+PASS WS13 prompt works after abort 
+PASS WS14 upstream 500 handled 
+PASS WS15 steering applied and done 
+PASS WS16 MCP toolbox chain 
+PASS WS17 MCP direct tool 
+PASS WS18 subagent spawn wait 
+PASS WS19 subagent list 
+compact config patch 200 200 {"config":{"context":{"cache_warn_ratio":0.30000001192092896,"compact_at":0.800000011920929,"compact {"config":{"context":{"cache_warn_ratio":0.30000001192092896,"compact_at":0.009999999776482582,"comp
+PASS WS20 compact session 
+PASS WS21 fork session at user message 
+PASS WS22 event replay after_seq 
+PASS WS23 prompt unknown session error 
+PASS WS24 messages persisted 
+PASS WS25 session stats 
+PASS WS26 session audit 
+PASS WS27 tool audit 
+PASS WS28 llm calls 
+SUMMARY {'PASS': 28, 'FAIL': 0}

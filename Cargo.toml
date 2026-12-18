@@ -1,0 +1,74 @@
+[package]
+name = "ema"
+version = "1.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "EMA - a single-binary coding agent harness"
+license = "MIT"
+
+[lib]
+name = "ema"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ema"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws", "multipart", "macros"] }
+base64 = "0.22.1"
+command-group = { version = "5.0.1", features = ["with-tokio"] }
+dunce = "1.0.5"
+futures = "0.3.31"
+flate2 = "1.1.11"
+hmac = "0.12.1"
+mime_guess = "2.0.5"
+percent-encoding = "2.3.2"
+rand = "0.9.5"
+regex = "1.13.2"
+reqwest = { version = "0.12.28", default-features = false, features = [
+    "rustls-tls",
+    "stream",
+    "json",
+    "socks",
+    "charset",
+    "http2",
+] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "limits"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = [
+    "rt-multi-thread",
+    "macros",
+    "signal",
+    "process",
+    "fs",
+    "sync",
+    "time",
+    "net",
+    "io-util",
+] }
+tokio-rusqlite = "0.11"
+tokio-util = { version = "0.7.20", features = ["rt", "io"] }
+tower = "0.5.3"
+tower-http = { version = "0.6.11", features = ["trace", "limit", "set-header"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+assert_cmd = "2.0.17"
+insta = { version = "1.43.1", features = ["json"] }
+tempfile = "3.23.0"
+wiremock = "0.6.5"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

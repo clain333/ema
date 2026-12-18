@@ -1,0 +1,86 @@
+[
+  {
+    "id": "EX01",
+    "name": "project create temp",
+    "ok": true,
+    "detail": "{'file_count': 0, 'project': {'created_at': 1797588144393, 'id': '9a6280a62bf3935d', 'root': '/tmp/ema-verify/ws3', 'session_count': 0}}"
+  },
+  {
+    "id": "EX02",
+    "name": "session create temp project",
+    "ok": true,
+    "detail": "{'id': '7596f2ca80ab1807b43de9b2c254644a', 'kind': 'root', 'parent_session_id': None, 'project_id': '9a6280a62bf3935d', 'cwd': '/tmp/ema-verify/ws3', "
+  },
+  {
+    "id": "EX03",
+    "name": "project clear sessions",
+    "ok": true,
+    "detail": "{'deleted': 1, 'ok': True}"
+  },
+  {
+    "id": "EX04",
+    "name": "cleared session gone",
+    "ok": true,
+    "detail": "{\"code\":\"EMA_NOT_FOUND\",\"message\":\"session 7596f2ca80ab1807b43de9b2c254644a\"}"
+  },
+  {
+    "id": "EX05",
+    "name": "project prompt create",
+    "ok": true,
+    "detail": "{'id': 'a157673812c1351d2cae40ad1d98f8d4', 'scope': 'project', 'project_id': '9a6280a62bf3935d', 'position': 10, 'title': 'proj seg', 'tag': 'proj', '"
+  },
+  {
+    "id": "EX06",
+    "name": "project prompt inherit replace",
+    "ok": true,
+    "detail": "4"
+  },
+  {
+    "id": "EX07",
+    "name": "project prompt clear",
+    "ok": true,
+    "detail": "[]"
+  },
+  {
+    "id": "EX08",
+    "name": "project prompt reset defaults",
+    "ok": true,
+    "detail": "4"
+  },
+  {
+    "id": "EX09",
+    "name": "mcp server create temp",
+    "ok": true,
+    "detail": "{'id': '962da0f9427b475c834b006d674e3f5c', 'name': 'mcp-temp-delete', 'description': '', 'transport': 'stdio', 'command': 'python3', 'args': ['/tmp/em"
+  },
+  {
+    "id": "EX10",
+    "name": "mcp server delete",
+    "ok": true,
+    "detail": "{'ok': True}"
+  },
+  {
+    "id": "EX11",
+    "name": "deleted mcp absent",
+    "ok": true,
+    "detail": "1"
+  },
+  {
+    "id": "EX12",
+    "name": "llm call detail",
+    "ok": true,
+    "detail": "{'cache_hit_ratio': None, 'cached_tokens': None, 'compact_boundary': False, 'completion_tokens': 5, 'created_at': 179758"
+  },
+  {
+    "id": "EX13",
+    "name": "session clear llm calls",
+    "ok": true,
+    "detail": "{\"ok\":true}"
+  },
+  {
+    "id": "EX14",
+    "name": "temp project delete",
+    "ok": true,
+    "detail": "{'ok': True, 'root': '/tmp/ema-verify/ws3'}"
+  }
+]

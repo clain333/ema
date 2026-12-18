@@ -1,0 +1,16 @@
+BASELINE {'rss': 15777792, 'threads': 7, 'fds': 21, 'cpu_percent': 0.0} children 1 diag {'bad_messages': 0, 'cache_hit_ratio': 0.21121039805036557, 'cache_warn_ratio': 0.30000001192092896, 'cached_tokens': 1300, 'compact_boundary_misses': 1, 'compact_boundary_prompt_tokens': 20, 'keep_llm_raw': True, 'mcp_servers': 1, 'non_loopback': False, 'orphan_roles': 0, 'prompt_tokens': 6155, 'retention_days': 0, 'schema_version': 64, 'sessions': 8, 'version': '1.1.0'}
+API seq {'count': 200, 'errors': 0, 'latency': {'n': 200, 'p50_ms': 2.45, 'p95_ms': 3.58, 'p99_ms': 3.88, 'max_ms': 3.94, 'mean_ms': 2.51}}
+API concurrent {'count': 320, 'workers': 8, 'errors': 0, 'throughput_rps': 622.6, 'latency': {'n': 320, 'p50_ms': 11.43, 'p95_ms': 25.53, 'p99_ms': 35.35, 'max_ms': 46.98, 'mean_ms': 12.33}}
+LARGE FILE {'upload_status': 200, 'upload_ms': 22.01, 'upload_bytes': 5242880, 'download_status': 200, 'download_ms': 69.18, 'download_len': 5242880, 'download_match': True}
+BIG DIR {'status': 200, 'ms': 32.32, 'entries': 1000}
+WS seq {'count': 20, 'errors': 0, 'total_latency': {'n': 20, 'p50_ms': 2.49, 'p95_ms': 4.56, 'p99_ms': 4.97, 'max_ms': 4.97, 'mean_ms': 2.58}, 'first_delta_latency': {'n': 20, 'p50_ms': 1.86, 'p95_ms': 2.81, 'p99_ms': 4.01, 'max_ms': 4.01, 'mean_ms': 1.92}}
+LARGE TOOL {'end_reason': 'done', 'total_ms': 57.75, 'tool_calls': 1, 'tool_output_len': 65561, 'ok': [True], 'err': None}
+ABORT/ERR {'abort_sent': True, 'error_end_reason': 'error', 'error_present': True}
+MCP {'count': 5, 'errors': 0, 'latency': {'n': 5, 'p50_ms': 43.4, 'p95_ms': 43.87, 'p99_ms': 43.87, 'max_ms': 43.87, 'mean_ms': 43.33}}
+SUBAGENT {'count': 3, 'errors': 0, 'latency': {'n': 3, 'p50_ms': 4.04, 'p95_ms': 7.01, 'p99_ms': 7.01, 'max_ms': 7.01, 'mean_ms': 4.6}}
+WS concurrent {'count': 5, 'errors': 0, 'wall_s': 0.05, 'latency': {'n': 5, 'p50_ms': 45.73, 'p95_ms': 46.65, 'p99_ms': 46.65, 'max_ms': 46.65, 'mean_ms': 45.74}}
+HISTORY {'prompts': 60, 'msg_count': 50, 'fetch_ms': 6.98, 'prompt_latency': {'n': 60, 'p50_ms': 19.61, 'p95_ms': 24.53, 'p99_ms': 24.82, 'max_ms': 43.29, 'mean_ms': 19.92}}
+POST {'rss': 21790720, 'threads': 7, 'fds': 27, 'cpu_percent': 3.0} children 1 diag {'bad_messages': 0, 'cache_hit_ratio': 0.5881035062170942, 'cache_warn_ratio': 0.30000001192092896, 'cached_tokens': 10500, 'compact_boundary_misses': 1, 'compact_boundary_prompt_tokens': 20, 'keep_llm_raw': True, 'mcp_servers': 1, 'non_loopback': False, 'orphan_roles': 0, 'prompt_tokens': 17854, 'retention_days': 0, 'schema_version': 64, 'sessions': 24, 'version': '1.1.0'}
+DELTA {'rss': 6012928, 'threads': 0, 'fds': 6, 'children_delta': 0, 'db_delta': {'ema.db': 3248128, 'ema.db-wal': 12360, 'ema-config.db': 0, 'ema-config.db-wal': 0}}
+CHILDREN [{'pid': 2517094, 'name': 'python3', 'cmd': '/usr/bin/python3 /tmp/ema-test/mcp_server.py', 'rss': 12226560, 'status': 'sleeping'}]
+SAVED perf_results.json

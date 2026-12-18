@@ -1,0 +1,17 @@
+{
+  "backup_counts": {
+    "sessions": 73,
+    "messages": 1420,
+    "llm_calls": 733,
+    "role_runs": 13,
+    "provenance": 94,
+    "quick_check": "ok"
+  },
+  "restored_ready": true,
+  "restored_login": 200,
+  "restored_messages_status": 200,
+  "restored_messages_count": 50,
+  "shutdown_exit": 0,
+  "shutdown_backup_db": true,
+  "shutdown_backup_config": true
+}

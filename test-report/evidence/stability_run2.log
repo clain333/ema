@@ -1,0 +1,48 @@
+DONE {
+  "duration_s": 103.3,
+  "counts": {
+    "api_calls": 169,
+    "prompts": 169,
+    "mcps": 5,
+    "aborts": 3,
+    "ws_connects": 1,
+    "reconnects": 2,
+    "errors": 3
+  },
+  "rss_start": 35196928,
+  "rss_end": 40558592,
+  "rss_min": 35196928,
+  "rss_max": 40558592,
+  "fds": [
+    20,
+    21,
+    23
+  ],
+  "threads": [
+    7,
+    8,
+    9,
+    11
+  ],
+  "quick_check": {
+    "ema.db": "ok",
+    "ema-config.db": "ok"
+  },
+  "diag": {
+    "bad_messages": 0,
+    "cache_hit_ratio": 0.7041377660846687,
+    "cache_warn_ratio": 0.30000001192092896,
+    "cached_tokens": 73600,
+    "compact_boundary_misses": 1,
+    "compact_boundary_prompt_tokens": 20,
+    "keep_llm_raw": true,
+    "mcp_servers": 1,
+    "non_loopback": false,
+    "orphan_roles": 0,
+    "prompt_tokens": 104525,
+    "retention_days": 0,
+    "schema_version": 64,
+    "sessions": 78,
+    "version": "1.1.0"
+  }
+}

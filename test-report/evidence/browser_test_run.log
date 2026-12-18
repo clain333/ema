@@ -1,0 +1,22 @@
+PASS B01 login page renders 
+PASS B02 wrong password error shown 
+PASS B03 login succeeds and websocket connects 
+PASS B04 all main pages render 
+PASS B05 chat session loads 
+PASS B06 inspector visible on desktop 
+PASS B07 send message and stream reply 
+PASS B08 markdown and code block rendered 
+PASS B09 file drawer lists workspace 
+PASS B10 file preview shows content 
+PASS B11 file drawer closes cleanly 
+PASS B12 inspector toggle 
+PASS B13 new-session modal open/close 
+PASS B14 workspace page and back to chat 
+PASS B15 websocket auto reconnect 
+PASS B16 websocket close/connect cycles no leak 
+PASS B17 rapid session switching leaves only bounded transient pending requests (<=20) 
+PASS B18 transient DOM retention clears after 20s timeout 
+PASS B18b JS heap bounded over cycles 
+PASS B19 timers cleaned after leaving chat and closing ws 
+PASS B20 no unexpected console/page errors during browser tests 
+SUMMARY {'PASS': 21, 'FAIL': 0}

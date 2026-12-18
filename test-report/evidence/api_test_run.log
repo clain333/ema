@@ -1,0 +1,117 @@
+PASS A01 health 200 {'ok': True, 'version': '1.1.0'}
+PASS A02 auth/session open 200 {'authenticated': True, 'expires_at': None, 'required': False}
+PASS A03 diagnostics requires password 401 {'code': 'EMA_UNAUTHENTICATED', 'message': 'diagnostics requires an access password'}
+PASS A04 set empty password rejected 400 {'code': 'EMA_BAD_PASSWORD', 'message': 'password must not be empty'}
+PASS A05 set password 200 
+PASS A06 api requires auth after password 401 {'code': 'EMA_UNAUTHENTICATED', 'message': 'unauthenticated'}
+PASS A07 auth/session required 200 {'authenticated': False, 'expires_at': None, 'required': True}
+PASS A08 login wrong password 401 {'code': 'EMA_AUTH_FAILED', 'message': 'login failed', 'reason': 'bad_password'}
+PASS A09 login correct 200 {'cookie': True, 'body': {'ok': True}}
+PASS A10 get config authenticated 200 ['config', 'sources']
+PASS A11 security headers 200 {'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 
+PASS A12 cross-origin POST blocked 403 {'code': 'EMA_CROSS_ORIGIN', 'message': 'cross-site request'}
+PASS A13 logout 200 {'ok': True}
+PASS A14 old token revoked after logout 401 {'code': 'EMA_UNAUTHENTICATED', 'message': 'unauthenticated'}
+PASS A15 re-login 200 {'ok': True}
+PASS A16 login failures recorded/blacklist 403 {'last': {'code': 'EMA_IP_BLOCKED', 'message': 'too many failed login attempts; this IP is blocked after 3 attempts', 'reason': 'blocked'}, 'blacklist': [{'ip': '127.0.0.1', 'failures': 3, 'created_at
+PASS A17 unblock ip 200 {'ok': True, 'removed': True}
+PASS A18 login after unblock 200 {'ok': True}
+PASS A19 diagnostics authenticated 200 {'bad_messages': 0, 'cache_hit_ratio': 0.0, 'cache_warn_ratio': 0.30000001192092896, 'cached_tokens': 0, 'compact_boundary_misses': 0, 'compact_boundary_prompt_tokens': 0, 'keep_llm_raw': True, 'mcp_s
+PASS S01 index html 200 1132
+PASS S02app.js asset /assets/app.js 200 20753
+PASS S02hat.js asset /assets/chat.js 200 89636
+PASS S02pp.css asset /assets/app.css 200 73434
+PASS S02on.svg asset /assets/favicon.svg 200 283
+PASS S03 static traversal blocked 404 {"code":"EMA_NOT_FOUND","message":"API endpoint"}
+PASS S04 api 404 authenticated 404 {'code': 'EMA_NOT_FOUND', 'message': 'API endpoint'}
+PASS P01 create project 200 {'file_count': 2, 'project': {'created_at': 1797586877358, 'id': 'a7f2b78f49be2535', 'root': '/tmp/ema-verify/ws', 'session_count': 0}}
+PASS P02 create project bad root 400 {'code': 'EMA_BAD_CWD', 'message': 'cwd is not a directory'}
+PASS P03 list projects 200 1
+PASS F01 fs dirs 200 {'path': '/tmp/ema-verify', 'parent': '/tmp', 'home': '/home/cc', 'cwd': '/tmp/ema-verify', 'entries': [{'name': '__pycache__', 'path': '/tmp/ema-verify/__pycache__'}, {'name': 'outside', 'path': '/tm
+PASS F02 fs mkdir 200 {'ok': True, 'path': '/tmp/ema-verify/newdir'}
+PASS SE01 create session 200 {'id': '35ffb25b2103421194ddb2dc9fd4a5f4', 'kind': 'root', 'parent_session_id': None, 'project_id': 'a7f2b78f49be2535', 'cwd': '/tmp/ema-verify/ws', 'title': 'test session', 'created_at': 179758687736
+PASS SE02 create session outside project rejected 400 {'code': 'EMA_BAD_CWD', 'message': 'cwd must be inside the project root'}
+PASS SE03 list sessions 200 1
+PASS SE04 session detail 200 {'session': {'id': '35ffb25b2103421194ddb2dc9fd4a5f4', 'kind': 'root', 'parent_session_id': None, 'project_id': 'a7f2b78f49be2535', 'cwd': '/tmp/ema-verify/ws', 'title': 'test session', 'created_at': 
+PASS SE05 patch session 200 {'id': '35ffb25b2103421194ddb2dc9fd4a5f4', 'kind': 'root', 'parent_session_id': None, 'project_id': 'a7f2b78f49be2535', 'cwd': '/tmp/ema-verify/ws', 'title': 'renamed', 'created_at': 1797586877367, 'u
+PASS SE06 put draft 200 {'ok': True}
+PASS SE07 get draft 200 {'text': 'draft text'}
+PASS SE08 messages empty 200 []
+PASS SE09 session stats 200 {'cache_hit_ratio': 0.0, 'cached_tokens': 0, 'completion_tokens': 0, 'context_tokens': 0, 'context_window': 128000, 'prompt_tokens': 0}
+PASS SE10 fork empty session rejected 400 {'code': 'EMA_BAD_SESSION', 'message': 'cannot fork a session that has no messages'}
+PASS SE11 session audit 200 {'provenance': []}
+PASS SE12 tool audit 200 {'calls': [], 'denied': 0, 'failed': 0, 'generated_at': 1797586877388, 'missing': 0, 'ok': 0, 'session_id': '35ffb25b2103421194ddb2dc9fd4a5f4', 'tools
+PASS SE13 llm calls list 200 []
+PASS SE14 export html 200 5511
+PASS SE15 export jsonl 200 137
+PASS SE16 export bad format rejected 400 {'code': 'EMA_BAD_FORMAT', 'message': 'only html and pi-jsonl are supported'}
+PASS SE17 session 404 404 {'code': 'EMA_NOT_FOUND', 'message': 'session doesnotexist'}
+PASS SE18 roles list 200 {'allowed_models': [], 'limit': 100, 'models': [], 'offset': 0, 'project_id': 'a7f2b78f49be2535'}
+PASS SE19 role 404 404 {'code': 'EMA_NOT_FOUND', 'message': 'role run nope'}
+PASS FI01 files list 200 {'entries': [{'is_dir': True, 'mime': None, 'modified_ms': 1797586009358, 'name': 'sub', 'path': 'sub', 'size': 40}, {'is_dir': False, 'mime': 'text/markdown', 'modified_ms': 1797586093258, 'name': 'A
+PASS FI02 files read 200 {'kind': 'text', 'stat': {'is_dir': False, 'mime': 'text/plain', 'modified_ms': 1797586874825, 'path': 'hello.txt', 'size': 12}, 'text': 'hello world\n', 'truncated': False}
+PASS FI03 files stat 200 {'is_dir': False, 'mime': 'text/plain', 'modified_ms': 1797586874825, 'path': 'hello.txt', 'size': 12}
+PASS FI04 files download 200 hello world
+
+PASS FI05-../outside/secret.txt files traversal blocked ../outside/secret.txt 403 {'code': 'EMA_FORBIDDEN', 'message': "forbidden: path must not contain '..' components"}
+PASS FI05-/etc/passwd files traversal blocked /etc/passwd 403 {'code': 'EMA_FORBIDDEN', 'message': 'forbidden: path escapes the session working directory'}
+PASS FI05-link_outside files traversal blocked link_outside 403 {'code': 'EMA_FORBIDDEN', 'message': 'forbidden: path escapes the session working directory'}
+PASS FI05-..%2foutside%2fsecret.txt files traversal blocked ..%2foutside%2fsecret.txt 403 {'code': 'EMA_FORBIDDEN', 'message': "forbidden: path must not contain '..' components"}
+PASS FI06 files read internal symlink 200 {'kind': 'text', 'stat': {'is_dir': False, 'mime': 'text/plain', 'modified_ms': 1797586874825, 'path': 'link_inside', 's
+PASS FI07 files write 200 {'path': 'written.txt', 'is_dir': False, 'size': 3, 'modified_ms': 1797586877470, 'mime': 'text/plain'}
+PASS FI08 files write traversal blocked 403 {'code': 'EMA_FORBIDDEN', 'message': "forbidden: path must not contain '..' components"}
+PASS FI09 files mkdir 200 {'path': 'newsub', 'is_dir': True, 'size': 40, 'modified_ms': 1797586877477, 'mime': None}
+PASS FI10 files rename 200 {'path': 'newsub/written2.txt', 'is_dir': False, 'size': 3, 'modified_ms': 1797586877470, 'mime': 'text/plain'}
+PASS FI11 files delete 200 {'deleted': 1, 'ok': True}
+PASS FI12 files delete symlink not target 200 {'deleted': 1, 'ok': True}
+PASS FI13 files upload 200 {'files': [{'is_dir': False, 'mime': 'text/plain', 'modified_ms': 1797586877493, 'path': 'newsub/up.txt', 'size': 14}]}
+PASS FI14 files upload traversal filename sanitized 200 {'files': [{'is_dir': False, 'mime': 'text/plain', 'modified_ms': 1797586877497, 'path': 'evilup.txt', 'size': 1}]}
+PASS FI15 files diff non-git 200 {'path': '', 'unified': '', 'binary': False, 'status': 'not_git'}
+PASS TO01 tools list 200 [{'name': 'bash', 'description': 'Run a shell command in the session working directory. Use it for ls, rg, find, tests and builds. Non-zero exit codes are reported, not treated as tool failures.', 'pr
+PASS CF01 config patch known key 200 
+PASS CF02 config unknown key hint 400 {'candidates': ['web.port', 'web.host'], 'code': 'EMA_CONFIG_UNKNOWN_KEY', 'message': 'unknown config key: web.portt'}
+PASS CF03 config invalid value 400 {'code': 'EMA_CONFIG_INVALID', 'message': 'invalid value for web.port: invalid type: string "not-a-port", expected u16'}
+PASS CF04 config project policy mode 200 {'config': {'context': {'cache_warn_ratio': 0.30000001192092896, 'compact_at': 0.800000011920929, 'compact_model': None, 'compact_prompt': None, 'window': 128000}, 'model': {'api_key': '', 'base_url':
+PASS CF05 project-only key rejected global 400 {'code': 'EMA_CONFIG_SCOPE', 'message': 'policy.mode is project-scoped; pass scope=project and project_id'}
+PASS CF06 config delete project override 200 
+PASS CF07 compact prompts get 200 {'custom': False, 'default': '你是一名上下文压缩助手。请阅读下面的对话记录，将其压缩为一份供后续 AI 继续工作的结构化摘要。\n\n严格按以下 Markdown 格式输出，不要输出任何前言、解释或代码块围栏：
+PASS CF08 compact prompts set 200 {'custom': True, 'default': '你是一名上下文压缩助手。请阅读下面的对话记录，将其压缩为一份供后续 AI 继续工作的结构化摘要。\n\n严格按以下 Markdown 格式输出，不要输出任何前言、解释或代码块围栏：\
+PASS CF09 compact prompts reset 200 {'custom': False, 'default': '你是一名上下文压缩助手。请阅读下面的对话记录，将其压缩为一份供后续 AI 继续工作的结构化摘要。\n\n严格按以下 Markdown 格式输出，不要输出任何前言、解释或代码块围栏：
+PASS CF10 model providers save 200 {'config': {'context': {'cache_warn_ratio': 0.30000001192092896, 'compact_at': 0.800000011920929, 'compact_model': None, 'compact_prompt': None, 'window': 128000}, 'model': {'api_key': '', 'base_url':
+PASS CF11 model list discovery 200 {'models': ['mock-model', 'mock-reasoner', 'mock-vision']}
+PASS CF12 model discovery SSRF blocked 400 {'code': 'EMA_MODEL_LIST', 'message': 'base_url points at a blocked address: link-local address'}
+PASS CF13 model discovery integer IP SSRF blocked 400 {'code': 'EMA_MODEL_LIST', 'message': 'base_url points at a blocked address: link-local address'}
+PASS PR01 prompts list 200 4
+PASS PR02 prompt variables 200 [{'description': 'Session working directory', 'name': 'cwd'}, {'description': 'Model id', 'name': 'm
+PASS PR03 prompt create 200 {'id': '88b82c099cb62d92e3fbee6e7c9fcc80', 'scope': 'global', 'project_id': '', 'position': 60, 'title': 'custom test', 'tag': 'test', 'content': 'hello {{cwd}}', 'enabled': True, 'builtin': False, 'l
+PASS PR04 prompt locked title rejected 400 {'code': 'EMA_PROMPT_LOCKED', 'message': '`tools` is injected automatically and cannot be used as a custom title'}
+PASS PR05 prompt unknown var rejected 400 {'code': 'EMA_PROMPT_VARIABLE', 'message': 'unknown prompt variable: unknownvar'}
+PASS PR06 prompt patch 200 {'id': '88b82c099cb62d92e3fbee6e7c9fcc80', 'scope': 'global', 'project_id': '', 'position': 60, 'title': 'custom test', 
+PASS PR07 prompt preview 200 {'text': '<definition>\n- 你是 EMA 的主agent：理解目标、拆解任务、调度子agent并整合验收；实现类工作优先派发，自己负责全局判断、简单改动和最终收尾。\n- 调度：遇到复杂任务或项目时主动用 agent
+PASS PR08 prompt reorder 200 {'ok': True}
+PASS PR09 prompt delete 200 {'ok': True}
+PASS SK01 skill create 200 {'id': '248588c4e9d7f063169ac074130df275', 'name': 'test-skill', 'description': 'd', 'role': '', 'workflow': '', 'steps': [], 'prompt': 'do things', 'script': None, 'scripts': [], 'source': None, 'ena
+PASS SK02 skill list 200 1
+PASS SK03 skill get 200 {'id': '248588c4e9d7f063169ac074130df275', 'name': 'test-skill', 'description': 'd', 'role': '', 'workflow': '', 'steps'
+PASS SK04 skill patch 200 {'id': '248588c4e9d7f063169ac074130df275', 'name': 'test-skill', 'description': 'd2', 'role': '', 'workflow': '', 'steps
+PASS SK05 skill duplicate name rejected 409 {'code': 'EMA_CONFLICT', 'message': 'conflict: a skill with that name already exists'}
+PASS SK06 skill delete 200 {'ok': True}
+PASS PX01 proxy create hides password 200 {'id': 'b5880eb88f0a3dd088b6a8076310ea29', 'name': 'test proxy', 'url': 'http://127.0.0.1:10809', 'no_proxy': '', 'username': None, 'has_password': True, 'created_at': 1797586877652}
+PASS PX02 proxy list hides password 200 [{'id': 'b5880eb88f0a3dd088b6a8076310ea29', 'name': 'test proxy', 'url': 'http://127.0.0.1:10809', 'no_proxy': '', 'username': None, 'has_password': True, 'created_at': 1797586877652}]
+PASS PX03 proxy patch 200 {'id': 'b5880eb88f0a3dd088b6a8076310ea29', 'name': 'renamed proxy', 'url': 'http://127.0.0.1:10809', 'no_proxy': '', 'us
+PASS PX04 proxy test local 200 {'ok': True, 'url': 'http://127.0.0.1:3101/v1/models', 'status': 200, 'latency_ms': 2, 'message': '代理已连通，目标返回 HTTP 200'}
+PASS PX05 proxy test SSRF blocked 400 {'code': 'EMA_BAD_URL', 'message': 'test url points at a blocked address: link-local address'}
+PASS PX06 proxy delete 200 {'ok': True}
+PASS MC01 mcp create 200 {'id': 'dfa68568d554556534cc641e51eef7ff', 'name': 'mcp-test', 'description': '', 'transport': 'stdio', 'command': 'python3', 'args': ['/tmp/ema-test/mcp_server.py'], 'env': {}, 'url': None, 'headers'
+PASS MC02 mcp list 200 [{'id': 'dfa68568d554556534cc641e51eef7ff', 'name': 'mcp-test', 'description': '', 'transport': 'stdio', 'command': 'python3', 'args': ['/tmp/ema-test/mcp_server.py'], 'env': {}, 'url': None, 'headers
+PASS MC03 mcp refresh discovers tools 200 [{'server_id': 'dfa68568d554556534cc641e51eef7ff', 'server_name': 'mcp-test', 'name': 'echo', 'description': 'Echo text back', 'input_schema': {'properties': {'text': {'description': 'text to echo', '
+PASS MC04 mcp tools list 200 [{'description': 'Echo text back', 'effect': 'exec', 'fetched_at': 1797586877699, 'input_schema': {'properties': {'text': {'description': 'text to echo', 'type': 'string'}}, 'required': ['text'], 'typ
+PASS MC05 mcp tool effect patch 200 {'ok': True}
+PASS MC06 mcp server patch 200 {'id': 'dfa68568d554556534cc641e51eef7ff', 'name': 'mcp-test', 'description': 'updated', 'transport': 'stdio', 'command'
+PASS BK01 db backup 200 {'config_download_url': '/api/db/backup/ema-backup-1797586877708-config.db', 'config_filename': 'ema-backup-1797586877708-config.db', 'download_url': '/api/db/backup/ema-backup-1797586877708.db', 'fil
+PASS BK02 backup download 200 106496
+PASS BK03 backup traversal blocked 404 {'code': 'EMA_NOT_FOUND', 'message': 'API endpoint'}
+PASS BK04 backup delete 200 {'filename': 'ema-backup-1797586877708.db', 'ok': True}
+
+SUMMARY {'PASS': 113, 'FAIL': 0}
+SID 35ffb25b2103421194ddb2dc9fd4a5f4 PID a7f2b78f49be2535 MCID dfa68568d554556534cc641e51eef7ff

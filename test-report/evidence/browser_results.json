@@ -1,0 +1,107 @@
+[
+ {
+  "name": "B01 login page renders",
+  "ok": true,
+  "detail": "EMA · 编码代理工作台"
+ },
+ {
+  "name": "B02 wrong password error shown",
+  "ok": true,
+  "detail": "密码不正确，请重新输入。"
+ },
+ {
+  "name": "B03 login succeeds and websocket connects",
+  "ok": true,
+  "detail": "已连接"
+ },
+ {
+  "name": "B04 all main pages render",
+  "ok": true,
+  "detail": "[('prompts', True, '提示词  系统提示词由有序片段组装而成。全局片段作用于所有工作区；每个工作区的提示词在对应工作区的「提示词」页签中设置。'), ('models', True, '模型  管理上游提供方、模型目录与每个模型的生成参数。所有提供方共用一份全局配置。  保存更改 当前生效 Mock / '), ('skills', True, '技能  把一套可靠的工作方法保存为技能：角色、流程、步骤和提示词正文，随取随用。  新建技能 还没有技能  技能把一段可'), ('mcp', True, 'MCP  把外部工具服务接入 EMA。工具目录是全局的，每个工具可以单独标记为只读、写入或执行。  添加服务 服务 1 '), ('proxies', True, '代理  为模型请求、MCP 服务和模型列表统一配置出站代理。密码只保存在数据库中，不会回显。  添加代理 还没有代理  '), ('settings', True, '设置  所有更改只作用于当前实例。每个配置项都会标明它来自默认值还是全局设置。  常规 模型与上下文 工具与审批 子代理'), ('home"
+ },
+ {
+  "name": "B05 chat session loads",
+  "ok": true,
+  "detail": "50"
+ },
+ {
+  "name": "B06 inspector visible on desktop",
+  "ok": true,
+  "detail": "297"
+ },
+ {
+  "name": "B07 send message and stream reply",
+  "ok": true,
+  "detail": "192]\n\n**md-bold** and `inline-code`\n```js\nconst x = 1;\n```\n09:58\n09:58\n168 tok\n\nMOCK REPLY: md-bold and inline-code\n\n\njs\nconst x = 1;\n[tools=4] [model=mock-model] [maxtok=8192]\n\nbrowser hello **bold**\n10:00\n编辑重试\n10:00\n168 tok\n\nMOCK REPLY: browser hello bold [tools=4] [model=mock-model] [maxtok=8192]"
+ },
+ {
+  "name": "B08 markdown and code block rendered",
+  "ok": true,
+  "detail": "(True, True, True)"
+ },
+ {
+  "name": "B09 file drawer lists workspace",
+  "ok": true,
+  "detail": "9"
+ },
+ {
+  "name": "B10 file preview shows content",
+  "ok": true,
+  "detail": "工作区文件\n/\n新建文件\n文件夹\nbigdir\nnewsub\nsub\nAGENTS.md\n0 B\nbig5mb_1797586969.bin\n5.0 MB\nevilup.txt\n1 B\nhello.txt\n12 B\nlarge.txt\n195 KB\nlink_inside\n9 B\nhello.txt\n12 B\n19 分钟前\n编辑\n差异\nhello world\n"
+ },
+ {
+  "name": "B11 file drawer closes cleanly",
+  "ok": true,
+  "detail": "0"
+ },
+ {
+  "name": "B12 inspector toggle",
+  "ok": true,
+  "detail": "('app-shell inspector-open', 'app-shell', 'app-shell inspector-open')"
+ },
+ {
+  "name": "B13 new-session modal open/close",
+  "ok": true,
+  "detail": "(True, 0)"
+ },
+ {
+  "name": "B14 workspace page and back to chat",
+  "ok": true,
+  "detail": "工作区 ws  /tmp/ema-verify/ws  在此新建会话 会话 提示词 设置 87 条会话 全部 置顶 已归档 87 条 renamed 置顶 刚刚"
+ },
+ {
+  "name": "B15 websocket auto reconnect",
+  "ok": true,
+  "detail": "('正在重连', '已连接')"
+ },
+ {
+  "name": "B16 websocket close/connect cycles no leak",
+  "ok": true,
+  "detail": "{'created': 12, 'closed': 11, 'open': 1}"
+ },
+ {
+  "name": "B17 rapid session switching leaves only bounded transient pending requests (<=20)",
+  "ok": true,
+  "detail": "{'base': {'nodes': 3829, 'documents': 2, 'listeners': 68, 'heap': 3842208, 'timers': {'intervals': 1, 'timeouts': 0}, 'pending': 0}, 'after': {'nodes': 14549, 'documents': 2, 'listeners': 248, 'heap': 4309784, 'timers': {'intervals': 1, 'timeouts': 20}, 'pending': 20}}"
+ },
+ {
+  "name": "B18 transient DOM retention clears after 20s timeout",
+  "ok": true,
+  "detail": "{'base': {'nodes': 3829, 'documents': 2, 'listeners': 68, 'heap': 3842208, 'timers': {'intervals': 1, 'timeouts': 0}, 'pending': 0}, 'settled': {'nodes': 3829, 'documents': 2, 'listeners': 68, 'heap': 4055008, 'timers': {'intervals': 1, 'timeouts': 0}, 'pending': 0}}"
+ },
+ {
+  "name": "B18b JS heap bounded over cycles",
+  "ok": true,
+  "detail": "{'base_heap': 3842208, 'after_heap': 4309784, 'delta': 467576}"
+ },
+ {
+  "name": "B19 timers cleaned after leaving chat and closing ws",
+  "ok": true,
+  "detail": "{'intervals': 0, 'timeouts': 0}"
+ },
+ {
+  "name": "B20 no unexpected console/page errors during browser tests",
+  "ok": true,
+  "detail": "{'console': [], 'expected_login_401': 1, 'pageerrors': [], 'failed': []}"
+ }
+]

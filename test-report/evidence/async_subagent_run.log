@@ -1,0 +1,5 @@
+spawn {'output': 'dispatched sub-agent run f5aeaa80861bfe4d8c94ba38415566ad (model mock-model); use the agent tool with op=result / op=steer / op=abort', 'run_id': 'f5aeaa80861bfe4d8c94ba38415566ad', 'elapsed': 0.06, 'end': {'reason': 'done', 'run_id': '76e4f6e9c52f1e304326eab3e8d737a6', 'type': 'run_end'}, 'role_events': [('role_start', None, 'f5aeaa80861bfe4d8c94ba38415566ad'), ('role_end', 'aborted', 'f5aeaa80861bfe4d8c94ba38415566ad')]}
+at 0.25s {'output': '{"error":null,"model":"mock-model","report":"","run_id":"f5aeaa80861bfe4d8c94ba38415566ad","status":"aborted","task":"[slow]","tokens":0,"turns":1}', 'elapsed': 0.02}
+at 1.25s {'output': '{"error":null,"model":"mock-model","report":"","run_id":"f5aeaa80861bfe4d8c94ba38415566ad","status":"aborted","task":"[slow]","tokens":0,"turns":1}'}
+at 4.25s {'output': '{"error":null,"model":"mock-model","report":"","run_id":"f5aeaa80861bfe4d8c94ba38415566ad","status":"aborted","task":"[slow]","tokens":0,"turns":1}'}
+db ('aborted', 0, 1, None, '')
