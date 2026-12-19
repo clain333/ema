@@ -5,6 +5,7 @@ pub mod error;
 pub mod extract;
 pub mod hub;
 pub mod routes;
+pub mod scheduler;
 pub mod static_assets;
 pub mod ws;
 
@@ -12,7 +13,7 @@ pub mod ws;
 mod tests;
 
 use crate::core::role::RoleManager;
-use crate::core::run::{bind_events, Approver, EventFn, EventForFn, RunDeps, RunOptions};
+use crate::core::run::{bind_events, Approver, EventFn, EventForFn, RunDeps, RunOptions, RunOutcome};
 use crate::mcp::McpManager;
 use crate::model::config::Config;
 use crate::model::ids::{CallId, MessageId, ProjectId, RunId, SessionId};
@@ -103,6 +104,8 @@ pub struct AppState {
     /// Shared by the agent tool, cancellation and deletion so control works no
     /// matter which manager spawned the run.
     pub role_active: crate::core::role::ActiveMap,
+    /// Currently running scheduled-task executions, keyed by schedule id.
+    pub schedule_active: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl AppState {
@@ -123,6 +126,16 @@ impl AppState {
             .await
             .get(session.as_str())
             .map(|r| r.run_id.as_str().to_string())
+    }
+
+    /// Snapshot of the steering messages still waiting for the next turn
+    /// boundary, in the order they will be applied.
+    pub async fn steer_queue(&self, session: &SessionId) -> Vec<String> {
+        let queue = self.steers.lock().await.get(session.as_str()).cloned();
+        match queue {
+            Some(q) => q.lock().await.clone(),
+            None => Vec::new(),
+        }
     }
 
     pub async fn steer(&self, session: &SessionId, text: String) -> bool {
@@ -201,6 +214,11 @@ impl AppState {
     }
 
     pub async fn cancel_run(&self, session: &SessionId) -> Option<String> {
+        // Record the cancellation reason on sub-agent rows before the main
+        // token is cancelled: child tokens derive from the main token, so
+        // cancelling the parent first would let a child settle before its
+        // reason is written.
+        self.cancel_roles(session).await;
         let run_id = {
             let guard = self.runs.lock().await;
             guard.get(session.as_str()).map(|r| {
@@ -208,9 +226,6 @@ impl AppState {
                 r.run_id.as_str().to_string()
             })
         };
-        // Cancel sub-agents synchronously with the main run; child tokens also
-        // derive from the main token, this covers any already-active rows.
-        self.cancel_roles(session).await;
         run_id
     }
 
@@ -226,15 +241,12 @@ impl AppState {
         if ids.is_empty() {
             return;
         }
-        let tokens: Vec<CancellationToken> = {
-            let guard = self.role_active.lock().await;
-            ids.iter()
-                .filter_map(|id| guard.get(id).map(|(_, token)| token.clone()))
-                .collect()
-        };
-        for token in tokens {
-            token.cancel();
-        }
+        crate::core::role::cancel_active_roles(
+            &self.role_active,
+            &ids,
+            crate::core::role::ABORT_REASON_PARENT,
+        )
+        .await;
     }
 
     /// Cancel sub-agent runs under `session` and wait briefly for their terminal
@@ -425,6 +437,48 @@ pub async fn start_run(
     depth: u32,
     selection: Option<RunSelection>,
 ) -> Result<RunId, error::ApiError> {
+    start_run_inner(
+        state, session, text, extras, images, depth, selection, false, None,
+    )
+    .await
+}
+
+/// Start a run on behalf of a scheduled task: tool approvals never reach a
+/// human (`DenyAll`), and the caller receives the final `RunOutcome`.
+pub async fn start_run_headless(
+    state: &Arc<AppState>,
+    session: &Session,
+    text: Option<String>,
+    selection: Option<RunSelection>,
+) -> Result<(RunId, oneshot::Receiver<RunOutcome>), error::ApiError> {
+    let (tx, rx) = oneshot::channel();
+    let run_id = start_run_inner(
+        state,
+        session,
+        text,
+        RunExtras::default(),
+        Vec::new(),
+        0,
+        selection,
+        true,
+        Some(tx),
+    )
+    .await?;
+    Ok((run_id, rx))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_run_inner(
+    state: &Arc<AppState>,
+    session: &Session,
+    text: Option<String>,
+    extras: RunExtras,
+    images: Vec<crate::model::ws::ImageInput>,
+    depth: u32,
+    selection: Option<RunSelection>,
+    headless: bool,
+    outcome_tx: Option<oneshot::Sender<RunOutcome>>,
+) -> Result<RunId, error::ApiError> {
     let mut cfg = state
         .config_for(session.project_id.as_ref())
         .await
@@ -504,25 +558,27 @@ pub async fn start_run(
         cfg,
         proxy_env,
         events,
-        approver: Arc::new(RunApprover {
-            approvals: state.approvals.clone(),
-            early: state.early_approvals.clone(),
-        }),
+        approver: if headless {
+            Arc::new(crate::core::DenyAll)
+        } else {
+            Arc::new(RunApprover {
+                approvals: state.approvals.clone(),
+                early: state.early_approvals.clone(),
+            })
+        },
         roles,
         mcp,
         steers: steer_queue,
         approval_gate: tokio::sync::Mutex::new(()),
-        human_waiting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let mut opts = RunOptions::new();
     opts.run_id = run_id.clone();
     opts.user_text = text;
     opts.cancel = cancel;
     opts.depth = depth;
-    // Main runs are not cut off by a wall-clock cap: long coding tasks can
-    // legitimately take more than 30 minutes, and per-tool wait limits plus
-    // the turn/stall guards already bound stuck runs. Roles may still pass an
-    // explicit budget through the subagent tool.
+    // Runs (main and sub-agents alike) are not cut off by a wall-clock cap:
+    // long coding tasks can legitimately take more than 30 minutes, and
+    // per-tool wait limits plus the turn/stall guards already bound stuck runs.
     opts.images = images
         .into_iter()
         .map(|i| crate::model::message::ImagePart {
@@ -533,9 +589,15 @@ pub async fn start_run(
     let state2 = state.clone();
     let session_id = session.id.clone();
     tokio::spawn(async move {
-        let _ = crate::core::run_agent(deps, &session_id, project_id.as_ref(), opts).await;
+        let outcome = crate::core::run_agent(deps, &session_id, project_id.as_ref(), opts).await;
+        // Release the active-run slot before notifying the caller: a headless
+        // caller (scheduled tasks) may start the next run immediately after
+        // receiving the outcome, and must not hit EMA_RUN_IN_PROGRESS.
         state2.runs.lock().await.remove(session_id.as_str());
         state2.steers.lock().await.remove(session_id.as_str());
+        if let Some(tx) = outcome_tx {
+            let _ = tx.send(outcome);
+        }
     });
     Ok(run_id)
 }
@@ -638,11 +700,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(routes::files::routes())
         .merge(routes::fs::routes())
         .merge(routes::tools::routes())
+        .merge(routes::schedules::routes())
         .route("/auth/logout", axum::routing::post(routes::system::logout))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
+        .merge(routes::hooks::routes())
         .route("/api/health", get(routes::system::health))
         .route("/api/auth/session", get(routes::system::auth_session))
         .route(
@@ -661,5 +725,11 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 pub async fn shutdown(state: &AppState) {
+    {
+        let active = state.schedule_active.lock().await;
+        for token in active.values() {
+            token.cancel();
+        }
+    }
     state.mcp.shutdown().await;
 }

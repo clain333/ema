@@ -91,12 +91,30 @@
   }
 
   // ---------- new session dialog ----------
+  let newSessionModal = null;
+  let newSessionPending = false;
   async function openNewSession(opts) {
     opts = opts || {};
-    let projects = opts.projects;
-    if (!projects) {
-      try { projects = await api('/projects'); } catch (e) { projects = []; }
+    // Only ever keep one new-session dialog on screen; re-focus the existing
+    // one instead of stacking duplicates that outlive the first submit. The
+    // pending flag is set before the first await so concurrent calls (e.g. a
+    // click bubbling into two handlers) are deduped as well.
+    if (newSessionModal) {
+      const cwdInput = newSessionModal.$('input[name="cwd"]');
+      if (cwdInput) { try { cwdInput.focus(); } catch (e) {} }
+      return null;
     }
+    if (newSessionPending) return null;
+    newSessionPending = true;
+    let projects = opts.projects;
+    try {
+      if (!projects) {
+        try { projects = await api('/projects'); } catch (e) { projects = []; }
+      }
+    } finally {
+      newSessionPending = false;
+    }
+    if (newSessionModal) return null;
     const roots = (projects || []).map((p) => (p.project ? p.project.root : p.root)).filter(Boolean);
     const defaultCwd = opts.cwd || localStorage.getItem('ema.lastCwd') || roots[0] || '';
     let modal;
@@ -152,8 +170,33 @@
           }
         });
       },
+      onClose() { if (newSessionModal === modal) newSessionModal = null; },
     });
+    newSessionModal = modal;
     return modal;
+  }
+
+  // Create a session directly inside an existing workspace (no dialog): used
+  // by the workspace page's "在此新建会话" buttons, which already know the
+  // project id and root. A single-flight flag prevents double clicks from
+  // creating duplicate sessions.
+  let quickCreatePending = false;
+  async function createSessionInWorkspace(project) {
+    if (!project || !project.id || !project.root) return null;
+    if (quickCreatePending) return null;
+    quickCreatePending = true;
+    try {
+      const created = await api('/sessions', { method: 'POST', body: { project_id: project.id, cwd: project.root } });
+      localStorage.setItem('ema.lastCwd', project.root);
+      if (E.app && E.app.refreshSessions) E.app.refreshSessions();
+      if (E.app && E.app.navigate) E.app.navigate('#/chat/' + created.id);
+      return created;
+    } catch (err) {
+      toast(err && err.code === 'EMA_BAD_CWD' ? '无法使用这个目录：请确认路径存在并且是文件夹。' : ((err && err.message) || '创建会话失败'), 'error');
+      return null;
+    } finally {
+      quickCreatePending = false;
+    }
   }
 
   // ---------- new workspace ----------
@@ -370,7 +413,7 @@
           api('/sessions?all=1&limit=300'),
           api('/projects'),
         ]);
-        sessions = Array.isArray(res[0]) ? res[0] : [];
+        sessions = (Array.isArray(res[0]) ? res[0] : []).filter((s) => s.kind !== 'role');
         projects = Array.isArray(res[1]) ? res[1] : [];
       } catch (err) {
         if (disposed) return;
@@ -396,7 +439,7 @@
         return {
           p,
           files: entry.file_count,
-          active: p.session_count || 0,
+          active: st.total,
           last: st.last,
           running: st.running,
           lastTs: st.last || parseTime(p.created_at) || 0,
@@ -491,18 +534,21 @@
   // ---------- single workspace ----------
   const WS_POLICY_MODES = [
     { id: 'deny', title: '拒绝', desc: '白名单之外的操作直接拒绝。只读白名单中的简单命令可以直接运行，写入与执行请求不会被执行。' },
-    { id: 'ai_approval', title: 'AI 审批', desc: '白名单之外的操作先交给审批模型判断：它可以允许、拒绝，或交回给你在会话中确认。' },
+    { id: 'ai_approval', title: 'AI 审批', desc: '白名单之外的操作先交给审批模型判断：模型只允许或拒绝；拒绝时主代理会转交给你在会话中确认，确认等待 30 秒超时按拒绝处理；子代理直接拒绝。' },
     { id: 'unrestricted', title: '不限制', desc: '所有工具调用都直接执行，不再请求确认。只适合你完全信任的任务与工作目录。' },
   ];
   const WS_BUILTIN_TOOLS = [
     { name: 'bash', title: '执行命令', desc: '在会话工作目录中运行 shell 命令' },
     { name: 'agent', title: '子代理', desc: '派生子代理并行处理子任务' },
     { name: 'toolbox', title: '工具检索', desc: '查看 MCP 工具的参数结构并按需调用' },
-    { name: 'skill', title: '技能', desc: '读取并使用技能库中启用的技能' },
+    { name: 'skill', title: '技能', desc: '读取并使用本工作区可用的技能' },
   ];
 
-  function wsSettingPanelHead(title, note, key, isProject) {
-    return `<div class="panel-head"><h2>${esc(title)}</h2><span class="row-sub">${isProject ? '此工作区已单独设置' : esc(note)}</span>${isProject ? `<button type="button" class="btn ghost sm" data-reset-key="${key}">恢复继承</button>` : ''}</div>`;
+  const INHERIT_ON_NULL_KEYS = ['tools.mcp_servers', 'skills.enabled'];
+
+  function wsSettingPanelHead(title, note, key, isProject, badgeHtml) {
+    const noteText = isProject ? '此工作区已单独设置' : (note || '');
+    return `<div class="panel-head"><div class="panel-head-title"><h2>${esc(title)}</h2>${badgeHtml || ''}</div>${noteText ? `<span class="row-sub">${esc(noteText)}</span>` : ''}${isProject ? `<button type="button" class="btn ghost sm" data-reset-key="${key}">恢复继承</button>` : ''}</div>`;
   }
 
   function mountWorkspaceSettings(pane, project) {
@@ -579,13 +625,26 @@
       const explicitSkills = Array.isArray(skillsVal);
       const selectedSkills = explicitSkills ? skillsVal : skills.filter((s) => s.enabled).map((s) => s.name);
       const skillsSource = sourceOf(view, 'skills.enabled');
+      const enabledMcpCount = mcpServers.filter((s) => s.enabled).length;
+      const validSelectedMcp = explicitMcp ? selectedMcp.filter((name) => mcpServers.some((s) => s.name === name)) : selectedMcp;
+      const staleMcpCount = explicitMcp ? selectedMcp.length - validSelectedMcp.length : 0;
+      const disabledSelectedMcp = explicitMcp ? validSelectedMcp.filter((name) => {
+        const server = mcpServers.find((s) => s.name === name);
+        return server && !server.enabled;
+      }).length : 0;
+      const effectiveMcpCount = validSelectedMcp.length - disabledSelectedMcp;
+      const enabledSkillsCount = skills.filter((s) => s.enabled).length;
+      const validSelectedSkills = explicitSkills ? selectedSkills.filter((name) => skills.some((s) => s.name === name)) : selectedSkills;
+      const staleSkillsCount = explicitSkills ? selectedSkills.length - validSelectedSkills.length : 0;
+      const mcpModeBadge = `<span class="badge ${explicitMcp ? 'brass' : 'pine'}">${explicitMcp ? '自定义范围' : '继承全局'}</span>`;
+      const skillsModeBadge = `<span class="badge ${explicitSkills ? 'brass' : 'pine'}">${explicitSkills ? '自定义范围' : '继承技能库'}</span>`;
       pane.innerHTML = `<div class="settings-stack ws-settings-stack">
         <div class="login-error" id="ws-settings-error" role="alert"></div>
         <section class="panel">
           ${wsSettingPanelHead('权限模式', '继承默认值', 'policy.mode', modeSource === 'project')}
           <div class="panel-body"><div class="mode-cards">${WS_POLICY_MODES.map((m) => `<button type="button" class="mode-card ${mode === m.id ? 'is-selected' : ''}" data-policy-mode="${m.id}">
             <span class="mode-name">${esc(m.title)}</span><span class="mode-desc">${esc(m.desc)}</span></button>`).join('')}</div>
-          <div class="row-sub" style="margin-top:8px">子代理的工具调用始终使用 AI 审批，不会交回给你确认。</div></div>
+          <div class="row-sub" style="margin-top:8px">子代理的工具调用始终使用 AI 审批，拒绝时直接拒绝，不会交回给你确认。</div></div>
         </section>
         <section class="panel">
           ${wsSettingPanelHead('启用的内置工具', '继承默认值', 'tools.enabled', toolsSource === 'project')}
@@ -596,35 +655,60 @@
           <div class="row-sub" style="margin-top:8px">关闭全部工具后，模型只能对话，不能读取文件或执行命令。子代理继承这里的工具、MCP 与技能范围，但不能再次派生子代理。</div></div>
         </section>
         <section class="panel">
-          ${wsSettingPanelHead('MCP 服务范围', '继承全局', 'tools.mcp_servers', mcpSource === 'project')}
+          ${wsSettingPanelHead('MCP 服务范围', '', 'tools.mcp_servers', mcpSource === 'project' && explicitMcp, mcpModeBadge)}
           <div class="panel-body">
-            <div class="prompt-meta-row" style="margin-bottom:8px">
-              <label class="switch"><input type="checkbox" id="ws-mcp-explicit" ${explicitMcp ? 'checked' : ''}><span class="switch-track"></span></label>
-              <span class="field-label">仅使用下面勾选的 MCP 服务</span>
+            <div class="scope-status ${explicitMcp ? 'is-custom' : 'is-inherit'}">
+              <div class="scope-status-head">
+                <span class="scope-status-title">${explicitMcp ? (validSelectedMcp.length ? (effectiveMcpCount ? `当前只使用下面勾选的 ${effectiveMcpCount} 个 MCP 服务` : '当前没有可用的 MCP 服务') : '当前不使用任何 MCP 工具') : (enabledMcpCount ? `当前使用全部全局已启用的 MCP 服务（${enabledMcpCount} 个）` : '当前没有全局已启用的 MCP 服务')}</span>
+              </div>
+              <div class="scope-status-desc">${explicitMcp
+                ? (validSelectedMcp.length ? (effectiveMcpCount ? '只有这里勾选、且在全局已启用的服务会生效；全局已启用但未勾选的服务不会提供给本工作区。' : '勾选的服务在「MCP」页面都被全局禁用了，所以本工作区目前无法使用任何 MCP 工具。') : '下面一个服务都没有勾选，所以本工作区的模型无法调用任何 MCP 工具。勾选需要的服务，或关闭下方开关改为继承全局。')
+                : '本工作区没有单独限制 MCP 范围。在「MCP」页面启用或禁用服务会直接影响这里，下面列表只是全局状态的预览。'}</div>
+              ${disabledSelectedMcp ? `<div class="scope-status-warn">注意：已勾选的服务中有 ${disabledSelectedMcp} 个在「MCP」页面被全局禁用，它们不会生效。</div>` : ''}
+              ${staleMcpCount ? `<div class="scope-status-warn">注意：本工作区还记录了 ${staleMcpCount} 个已不存在的服务名，它们不会生效。</div>` : ''}
             </div>
-            <div class="row-sub" style="margin-bottom:8px">${explicitMcp ? `当前只允许选中的 ${selectedMcp.length} 个服务；全部不选表示这个工作区不使用任何 MCP 工具。` : '继承全局：使用所有已启用的 MCP 服务。'}</div>
+            <label class="scope-toggle-row">
+              <span class="scope-toggle-text">
+                <span class="field-label">自定义本工作区的 MCP 范围</span>
+                <span class="field-hint">关闭 = 继承全局（使用全部全局已启用的服务）；开启 = 只使用下面勾选的服务。</span>
+              </span>
+              <span class="switch"><input type="checkbox" id="ws-mcp-explicit" ${explicitMcp ? 'checked' : ''}><span class="switch-track"></span></span>
+            </label>
+            <div class="scope-list-label">全局 MCP 服务 <span class="row-sub">${explicitMcp ? '（勾选本工作区要使用的服务）' : '（继承时自动使用全局已启用的服务）'}</span></div>
             ${mcpServers.length ? `<div class="check-list">${mcpServers.map((s) => {
               const checked = selectedMcp.includes(s.name);
               return `<label class="check-row ${explicitMcp ? '' : 'is-muted'}">
                 <input type="checkbox" data-cfg-key="tools.mcp_servers" data-kind="checkbox-group" value="${esc(s.name)}" ${checked ? 'checked' : ''} ${explicitMcp ? '' : 'disabled'}>
-                <span class="check-main"><span class="check-title">${esc(s.name)} ${s.enabled ? '' : '<span class="badge">已禁用</span>'} <span class="badge outline">${s.transport === 'http' ? 'HTTP' : 'stdio'}</span></span><span class="check-desc">${esc(s.description || s.url || s.command || '')}</span></span>
+                <span class="check-main"><span class="check-title">${esc(s.name)} ${s.enabled ? '' : '<span class="badge">全局已禁用</span>'}${explicitMcp && !s.enabled && checked ? ' <span class="badge brass">勾选不生效</span>' : ''} <span class="badge outline">${s.transport === 'http' ? 'HTTP' : 'stdio'}</span></span><span class="check-desc">${esc(s.description || s.url || s.command || '')}</span></span>
               </label>`;
             }).join('')}</div>` : '<div class="row-sub">还没有 MCP 服务，可以在「MCP」页面添加。</div>'}
           </div>
         </section>
         <section class="panel">
-          ${wsSettingPanelHead('启用的技能', '继承技能库启用状态', 'skills.enabled', skillsSource === 'project')}
+          ${wsSettingPanelHead('技能范围', '', 'skills.enabled', skillsSource === 'project' && explicitSkills, skillsModeBadge)}
           <div class="panel-body">
-            <div class="prompt-meta-row" style="margin-bottom:8px">
-              <label class="switch"><input type="checkbox" id="ws-skills-explicit" ${explicitSkills ? 'checked' : ''}><span class="switch-track"></span></label>
-              <span class="field-label">仅使用下面勾选的技能</span>
+            <div class="scope-status ${explicitSkills ? 'is-custom' : 'is-inherit'}">
+              <div class="scope-status-head">
+                <span class="scope-status-title">${explicitSkills ? (validSelectedSkills.length ? `当前只使用下面勾选的 ${validSelectedSkills.length} 个技能` : '当前不使用任何技能') : (enabledSkillsCount ? `当前使用技能库中已启用的 ${enabledSkillsCount} 个技能` : '当前没有技能库已启用的技能')}</span>
+              </div>
+              <div class="scope-status-desc">${explicitSkills
+                ? (validSelectedSkills.length ? '这里只使用勾选的技能，并且会覆盖技能库的启用状态：技能库里已禁用的技能，在这里勾选后本工作区仍可使用；技能库里已启用但未勾选的技能，本工作区不会使用。' : '下面一个技能都没有勾选，所以本工作区无法读取或调用任何技能。勾选需要的技能，或关闭下方开关改为继承技能库。')
+                : '本工作区没有单独指定技能范围，在「技能」页面启用或禁用技能会直接影响这里。下面列表只是技能库状态的预览。'}</div>
+              ${staleSkillsCount ? `<div class="scope-status-warn">注意：本工作区还记录了 ${staleSkillsCount} 个已不存在的技能名，它们不会生效。</div>` : ''}
             </div>
-            <div class="row-sub" style="margin-bottom:8px">${explicitSkills ? `当前只允许选中的 ${selectedSkills.length} 个技能；全部不选表示这个工作区不使用任何技能。` : '继承技能库：使用所有已启用的技能。'}</div>
+            <label class="scope-toggle-row">
+              <span class="scope-toggle-text">
+                <span class="field-label">自定义本工作区的技能范围</span>
+                <span class="field-hint">关闭 = 继承技能库启用状态；开启 = 只使用下面勾选的技能（可覆盖技能库的启用/禁用）。</span>
+              </span>
+              <span class="switch"><input type="checkbox" id="ws-skills-explicit" ${explicitSkills ? 'checked' : ''}><span class="switch-track"></span></span>
+            </label>
+            <div class="scope-list-label">技能库 <span class="row-sub">${explicitSkills ? '（勾选本工作区要使用的技能）' : '（继承时自动使用技能库中已启用的技能）'}</span></div>
             ${skills.length ? `<div class="check-list">${skills.map((sk) => {
               const checked = selectedSkills.includes(sk.name);
               return `<label class="check-row ${explicitSkills ? '' : 'is-muted'}">
                 <input type="checkbox" data-cfg-key="skills.enabled" data-kind="checkbox-group" value="${esc(sk.name)}" ${checked ? 'checked' : ''} ${explicitSkills ? '' : 'disabled'}>
-                <span class="check-main"><span class="check-title">${esc(sk.name)} ${sk.enabled ? '' : '<span class="badge">技能库已禁用</span>'}</span>${sk.description ? `<span class="check-desc">${esc(sk.description)}</span>` : ''}</span>
+                <span class="check-main"><span class="check-title">${esc(sk.name)} ${sk.enabled ? '' : '<span class="badge">技能库已禁用</span>'}${explicitSkills && !sk.enabled && checked ? ' <span class="badge pine">本工作区启用</span>' : ''}${explicitSkills && sk.enabled && !checked ? ' <span class="badge outline">本工作区已排除</span>' : ''}</span>${sk.description ? `<span class="check-desc">${esc(sk.description)}</span>` : ''}</span>
               </label>`;
             }).join('')}</div>` : '<div class="row-sub">还没有技能，可以在「技能」页面创建。</div>'}
           </div>
@@ -647,7 +731,16 @@
       let failure = null;
       for (const key of keys) {
         try {
-          const res = await api('/config', { method: 'PATCH', body: { scope: 'project', project_id: pid, key, value: pending[key] } });
+          let res;
+          if (INHERIT_ON_NULL_KEYS.includes(key) && pending[key] == null) {
+            const qs = new URLSearchParams();
+            qs.set('scope', 'project');
+            qs.set('project_id', pid);
+            qs.set('key', key);
+            res = await api('/config?' + qs.toString(), { method: 'DELETE' });
+          } else {
+            res = await api('/config', { method: 'PATCH', body: { scope: 'project', project_id: pid, key, value: pending[key] } });
+          }
           view = res;
           delete pending[key];
         } catch (err) {
@@ -712,6 +805,7 @@
       if (key && target.getAttribute('data-kind') === 'checkbox-group') {
         const boxes = Array.from(pane.querySelectorAll(`[data-cfg-key="${key}"][data-kind="checkbox-group"]`));
         markPending(key, boxes.filter((b) => b.checked).map((b) => b.value));
+        if (INHERIT_ON_NULL_KEYS.includes(key)) render();
       }
     });
 
@@ -759,8 +853,10 @@
     const filtered = () => {
       const ql = query.trim().toLowerCase();
       return sessions.filter((s) => {
+        if (s.kind === 'role') return false;
         if (filter === 'pinned' && !s.pinned) return false;
         if (filter === 'archived' && !s.archived) return false;
+        if (filter === 'running' && (s.archived || !isRunning(s.id))) return false;
         if (filter === 'all' && s.archived) return false;
         if (ql) {
           const hay = `${s.title || ''} ${s.cwd || ''} ${s.id || ''}`.toLowerCase();
@@ -793,6 +889,7 @@
         <div class="seg-control" role="tablist" aria-label="会话筛选">
           <button type="button" class="${filter === 'all' ? 'is-active' : ''}" data-filter="all" role="tab" aria-selected="${filter === 'all'}">全部</button>
           <button type="button" class="${filter === 'pinned' ? 'is-active' : ''}" data-filter="pinned" role="tab" aria-selected="${filter === 'pinned'}">置顶</button>
+          <button type="button" class="${filter === 'running' ? 'is-active' : ''}" data-filter="running" role="tab" aria-selected="${filter === 'running'}">运行中</button>
           <button type="button" class="${filter === 'archived' ? 'is-active' : ''}" data-filter="archived" role="tab" aria-selected="${filter === 'archived'}">已归档</button>
         </div>
         <input class="input search-input" id="session-search" type="search" placeholder="搜索会话" value="${esc(query)}" autocomplete="off" aria-label="搜索会话">
@@ -801,7 +898,7 @@
       </div>
       <section class="panel">
         ${list.length ? `<div class="row-list">${list.map((s) => `<div class="row-item is-clickable ${isRunning(s.id) ? 'is-running' : ''}" data-open-session="${esc(s.id)}" role="button" tabindex="0">
-          <span class="row-icon">${icon(s.kind === 'role' ? 'bot' : 'message', 16)}</span>
+          <span class="row-icon">${icon('message', 16)}</span>
           <div class="row-main">
             <div class="row-title">${esc(sessionTitle(s))}${s.pinned ? ' <span class="badge outline">置顶</span>' : ''}${s.archived ? ' <span class="badge">已归档</span>' : ''}</div>
             <div class="row-sub">${fmtRelative(s.updated_at || s.created_at)} · ${fmtNum(s.message_count || 0)} 条消息</div>
@@ -810,7 +907,7 @@
             <button type="button" class="icon-btn sm" data-session-menu="${esc(s.id)}" aria-label="会话操作">${icon('more', 16)}</button>
           </div>
           <span class="row-chevron">${icon('chevronRight', 16)}</span>
-        </div>`).join('')}</div>` : emptyHtml('message', query.trim() ? '没有匹配的会话' : (filter === 'archived' ? '没有已归档的会话' : filter === 'pinned' ? '没有置顶的会话' : '这个工作区还没有会话'), query.trim() ? '换一个关键词试试。' : '让代理读取这个目录，开始第一段对话。', `<button type="button" class="btn primary" data-new-session>${icon('plus', 15)} 在此新建会话</button>`)}
+        </div>`).join('')}</div>` : emptyHtml('message', query.trim() ? '没有匹配的会话' : (filter === 'archived' ? '没有已归档的会话' : filter === 'pinned' ? '没有置顶的会话' : filter === 'running' ? '没有运行中的会话' : '这个工作区还没有会话'), query.trim() ? '换一个关键词试试。' : '让代理读取这个目录，开始第一段对话。', `<button type="button" class="btn primary" data-new-session>${icon('plus', 15)} 在此新建会话</button>`)}
       </section>`;
     }
 
@@ -841,7 +938,7 @@
       if (note) {
         if (tab === 'sessions') note.textContent = `${fmtNum(filtered().length)} 条会话`;
         else if (tab === 'prompts') note.textContent = '仅作用于当前工作区，覆盖同名全局片段';
-        else note.textContent = '权限、工具、MCP 与技能';
+        else note.textContent = '权限、内置工具、MCP 与技能范围';
       }
     }
 
@@ -934,7 +1031,7 @@
         ]);
         if (disposed) return;
         const projects = Array.isArray(res[0]) ? res[0] : [];
-        sessions = Array.isArray(res[1]) ? res[1] : [];
+        sessions = (Array.isArray(res[1]) ? res[1] : []).filter((s) => s.kind !== 'role');
         const found = projects.map((x) => (x.project ? x.project : x)).find((p) => p.id === projectId);
         if (!found) {
           el.innerHTML = `<div class="page-scroll"><div class="page">${emptyHtml('folder', '找不到这个工作区', '它可能已经被移除，回到工作区列表重新选择。', `<button type="button" class="btn primary" data-back-home>返回工作区</button>`)}</div></div>`;
@@ -970,7 +1067,7 @@
         }
         return;
       }
-      if (e.target.closest('[data-new-session]')) { openNewSession({ projectId, cwd: project ? project.root : undefined, onCreated: load }); return; }
+      if (e.target.closest('[data-new-session]')) { if (project) createSessionInWorkspace(project); return; }
       const projMenu = e.target.closest('[data-project-menu]');
       if (projMenu && project) {
         e.stopPropagation();
@@ -996,9 +1093,20 @@
       }
     });
 
+    // Refresh the workspace sessions pane live while the "running" filter is
+    // active; skip other filters so an in-progress search input is not disturbed.
+    const offWs = (E.ws && E.ws.onMessage) ? E.ws.onMessage((msg) => {
+      if (disposed || !msg || (msg.type !== 'session_status' && msg.type !== 'session_statuses')) return;
+      if (tab !== 'sessions' || filter !== 'running') return;
+      const pane = el.querySelector('.ws-pane');
+      if (pane) renderSessionsPane(pane);
+      updateTabUI();
+    }) : null;
+
     await load();
     return () => {
       disposed = true;
+      if (typeof offWs === 'function') { try { offWs(); } catch (e) {} }
       clearPane();
     };
   }
@@ -1115,12 +1223,11 @@
         return `<div class="seg-item ${isSel ? 'is-selected' : ''} ${seg.enabled ? '' : 'is-off'}" data-seg="${esc(seg.id)}" tabindex="0" role="button">
           <div class="seg-item-top">
             <span class="seg-title">${esc(seg.title)}</span>
-            ${seg.locked ? `<span class="badge outline" title="运行时自动注入，不可编辑">${icon('lock', 11)}</span>` : ''}
             ${seg.enabled ? '' : '<span class="badge">已禁用</span>'}
-            ${seg.locked ? '' : `<div class="seg-controls">
+            <div class="seg-controls">
               <button type="button" data-move="up" ${idx === 0 ? 'disabled' : ''} aria-label="上移">${icon('chevUp', 13)}</button>
               <button type="button" data-move="down" ${idx === segments.length - 1 ? 'disabled' : ''} aria-label="下移">${icon('chevDown', 13)}</button>
-            </div>`}
+            </div>
           </div>
           <div class="seg-sub">${seg.tag ? '#' + esc(seg.tag) : '前言'}${seg.builtin ? ' · 内置' : ''} · ${fmtNum((seg.content || '').length)} 字符</div>
         </div>`;
@@ -1132,8 +1239,6 @@
       if (!seg || !draft) {
         return emptyHtml('fileText', '选择一个片段', '从左侧选择提示词片段进行编辑，或新建一个片段。', `<button class="btn primary" data-new-seg>${icon('plus', 15)} 新建片段</button>`);
       }
-      const locked = !!seg.locked;
-      const disabledAttr = locked ? 'disabled' : '';
       return `<section class="panel"><div class="panel-body prompt-editor">
         <div class="prompt-editor-head">
           <div>
@@ -1142,36 +1247,35 @@
           </div>
           <div class="row-actions">
             <span class="badge brass" id="prompt-dirty" style="display:${dirty ? 'inline-flex' : 'none'}">有未保存更改</span>
-            ${locked ? '' : `<button class="btn ghost sm" data-delete-prompt>${icon('trash', 14)} 删除</button>`}
-            <button class="btn primary sm" data-save-prompt ${locked || !dirty ? 'disabled' : ''}>保存更改</button>
+            <button class="btn ghost sm" data-delete-prompt>${icon('trash', 14)} 删除</button>
+            <button class="btn primary sm" data-save-prompt ${!dirty ? 'disabled' : ''}>保存更改</button>
           </div>
         </div>
-        ${locked ? `<div class="tool-policy">${icon('lock', 15)}<div><strong>此段由运行时自动注入。</strong> 工具列表与工作目录在每个请求中生成，不能编辑、禁用或删除。</div></div>` : ''}
         <div class="login-error" id="prompt-error" role="alert"></div>
         <div class="form-row">
           <label class="field"><span class="field-label">标题</span>
-            <input class="input" id="prompt-title" value="${esc(draft.title)}" ${disabledAttr} autocomplete="off">
+            <input class="input" id="prompt-title" value="${esc(draft.title)}" autocomplete="off">
             <span class="field-hint">标题在同一范围内唯一，项目片段会覆盖同名的全局片段。</span>
           </label>
           <label class="field"><span class="field-label">标签</span>
-            <input class="input mono" id="prompt-tag" value="${esc(draft.tag)}" ${disabledAttr} placeholder="preamble" autocomplete="off">
+            <input class="input mono" id="prompt-tag" value="${esc(draft.tag)}" placeholder="preamble" autocomplete="off">
             <span class="field-hint">小写字母、数字、下划线或连字符；只有第一个片段可以为空。</span>
           </label>
         </div>
         <div class="prompt-meta-row">
           <label class="switch" title="启用或禁用该片段">
-            <input type="checkbox" id="prompt-enabled" ${draft.enabled ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+            <input type="checkbox" id="prompt-enabled" ${draft.enabled ? 'checked' : ''}>
             <span class="switch-track"></span>
           </label>
           <span class="field-label">${draft.enabled ? '已启用，会注入到系统提示词' : '已禁用，不会发送给模型'}</span>
         </div>
         <label class="field"><span class="field-label">内容</span>
-          <textarea class="textarea prompt-content-area" id="prompt-content" ${locked ? 'readonly' : ''} spellcheck="false">${esc(draft.content)}</textarea>
+          <textarea class="textarea prompt-content-area" id="prompt-content" spellcheck="false">${esc(draft.content)}</textarea>
         </label>
         <div class="field">
           <span class="field-label">插入变量</span>
           <div class="var-chips">
-            ${variables.map((v) => `<button type="button" class="var-chip" data-var="{{${esc(v.name)}}}" title="${esc(v.description || '')}" ${locked ? 'disabled' : ''}><code>{{${esc(v.name)}}}</code></button>`).join('')}
+            ${variables.map((v) => `<button type="button" class="var-chip" data-var="{{${esc(v.name)}}}" title="${esc(v.description || '')}"><code>{{${esc(v.name)}}}</code></button>`).join('')}
           </div>
           <span class="field-hint">变量在组装时替换为实际值；保存时会校验变量名是否存在。</span>
         </div>
@@ -1253,7 +1357,7 @@
         render();
       } catch (err) {
         if (btn) { btn.disabled = false; btn.textContent = '保存更改'; }
-        const msg = err.code === 'EMA_PROMPT_LOCKED' ? '这个内置片段由运行时自动注入，不能修改。' : (err.message || '保存失败');
+        const msg = err.message || '保存失败';
         setEditorError(msg);
       }
     }
@@ -1307,7 +1411,7 @@
               <label class="field"><span class="field-label">标题</span><input class="input" name="title" placeholder="例如 代码风格" required autocomplete="off"></label>
               <label class="field"><span class="field-label">标签</span><input class="input mono" name="tag" placeholder="留空或小写标签" autocomplete="off"></label>
             </div>
-            <label class="field"><span class="field-label">内容</span><textarea class="textarea mono" name="content" rows="8" placeholder="片段内容，可使用 {{cwd}} 等变量"></textarea></label>
+            <label class="field"><span class="field-label">内容</span><textarea class="textarea mono" name="content" rows="8" placeholder="片段内容，可使用 {{model}} 等变量"></textarea></label>
             <div class="login-error" id="new-seg-error" role="alert"></div>
           </div>
           <div class="modal-foot"><button type="button" class="btn ghost" data-act="cancel">取消</button><button type="submit" class="btn primary">创建片段</button></div>
@@ -1334,7 +1438,7 @@
               toast('片段已创建', 'success');
               await loadSegments(created.id);
             } catch (err) {
-              errEl.textContent = err.code === 'EMA_PROMPT_LOCKED' ? '`tools` 与 `cwd` 由运行时注入，不能作为自定义标题。' : (err.message || '创建失败');
+              errEl.textContent = err.message || '创建失败';
               errEl.classList.add('is-visible');
               m.setBusy(false);
             }
@@ -1375,7 +1479,7 @@
           selectedId = null; dirty = false;
           await loadSegments();
         } catch (err) {
-          toast(err.code === 'EMA_PROMPT_LOCKED' ? '内置注入片段不能删除。' : (err.message || '删除失败'), 'error');
+          toast(err.message || '删除失败', 'error');
         }
         return;
       }
@@ -2401,7 +2505,7 @@
       let body = '';
       if (tab === 'servers') {
         body = `<section class="panel">
-          <div class="panel-head"><h2>服务</h2><span class="panel-note">MCP 服务对所有工作区可见，工作区按需选用其中的工具</span></div>
+          <div class="panel-head"><h2>服务</h2><span class="panel-note">MCP 服务对所有工作区可见；工作区只能使用其中全局已启用的服务</span></div>
           ${servers.length ? `<div class="list-rows">${serverRowsHtml()}</div>` : emptyHtml('server', '还没有 MCP 服务', '接入一个 stdio 或 HTTP 的 MCP 服务，把外部工具带进会话。', `<button class="btn primary" data-add-server>${icon('plus', 15)} 添加服务</button>`)}
         </section>`;
       } else {
@@ -2902,12 +3006,12 @@
     }
     function rowHtml(scope, key, label, desc, controlHtml, opts) {
       opts = opts || {};
-      return `<div class="setting-row">
+      return `<div class="setting-row ${opts.rowClass || ''}">
         <div class="setting-main">
           <div class="setting-label">${esc(label)} ${srcBadge(scope, key)}</div>
           ${desc ? `<div class="setting-desc">${desc}</div>` : ''}
         </div>
-        <div class="setting-control">${controlHtml}${opts.noReset ? '' : resetBtn(scope, key)}</div>
+        <div class="setting-control ${opts.controlClass || ''}">${controlHtml}${opts.noReset ? '' : resetBtn(scope, key)}</div>
       </div>`;
     }
     function switchHtml(scope, key) {
@@ -2939,6 +3043,87 @@
           : String(val == null ? '' : val) === String(o.value);
         return `<option value="${esc(o.value)}" ${selected ? 'selected' : ''}>${esc(o.label)}</option>`;
       }).join('')}</select>`;
+    }
+
+    // Models configured on the 模型 page, grouped by provider. Falls back to
+    // the legacy single-connection model when no provider map exists.
+    function modelCatalog(scope) {
+      const providers = effective(scope, 'model.providers') || {};
+      const out = [];
+      Object.keys(providers).forEach((pid) => {
+        const p = providers[pid] || {};
+        const models = Array.isArray(p.models) ? p.models.filter((m) => typeof m === 'string' && m.trim()) : [];
+        if (!models.length) return;
+        out.push({ id: pid, name: p.name || pid, models });
+      });
+      if (!out.length) {
+        const model = effective(scope, 'model.model');
+        const provider = effective(scope, 'model.provider') || '';
+        if (typeof model === 'string' && model.trim()) {
+          out.push({ id: provider, name: provider || '当前模型', models: [model] });
+        }
+      }
+      return out;
+    }
+
+    // Dropdown for policy.approval_model: null means "follow the active model".
+    function approvalModelHtml(scope) {
+      const raw = effective(scope, 'policy.approval_model');
+      const current = raw == null ? '' : String(raw).trim();
+      const catalog = modelCatalog(scope);
+      const seen = new Set();
+      let opts = `<option value="__null__" ${current === '' ? 'selected' : ''}>留空：跟随当前模型</option>`;
+      catalog.forEach((p) => {
+        const items = p.models.filter((m) => {
+          if (seen.has(m)) return false;
+          seen.add(m);
+          return true;
+        });
+        if (!items.length) return;
+        opts += `<optgroup label="${esc(p.name)}">${items.map((m) => `<option value="${esc(m)}" ${current === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</optgroup>`;
+      });
+      if (current && !seen.has(current)) {
+        opts += `<option value="${esc(current)}" selected>${esc(current)}（不在已配置模型中）</option>`;
+      }
+      return `<select class="select" data-cfg-key="policy.approval_model" data-cfg-scope="${scope}" data-kind="select-null">${opts}</select>`;
+    }
+
+    function allowedModelsSummary(scope) {
+      const raw = effective(scope, 'subagents.allowed_models');
+      const n = Array.isArray(raw) ? raw.length : 0;
+      return n ? `已选择 ${n} 个模型：子代理只能使用勾选的模型。` : '未勾选任何模型：允许所有已配置模型。';
+    }
+
+    // Multi-select checkboxes for subagents.allowed_models (provider/model).
+    function allowedModelsHtml(scope) {
+      const raw = effective(scope, 'subagents.allowed_models');
+      const selected = Array.isArray(raw) ? raw.map(String) : [];
+      const catalog = modelCatalog(scope);
+      const rows = [];
+      const known = new Set();
+      catalog.forEach((p) => {
+        p.models.forEach((m) => {
+          const entry = `${p.id}/${m}`;
+          if (known.has(entry)) return;
+          known.add(entry);
+          rows.push({ entry, stale: false });
+        });
+      });
+      selected.forEach((entry) => {
+        if (known.has(entry)) return;
+        known.add(entry);
+        rows.push({ entry, stale: true });
+      });
+      if (!rows.length) {
+        return '<div class="row-sub">还没有配置任何模型，请先在「模型」页面添加提供方与模型。</div>';
+      }
+      return `<div class="check-list model-check-list">${rows.map((r) => {
+        const checked = selected.includes(r.entry);
+        return `<label class="check-row">
+          <input type="checkbox" data-cfg-key="subagents.allowed_models" data-cfg-scope="${scope}" data-kind="checkbox-group" value="${esc(r.entry)}" ${checked ? 'checked' : ''}>
+          <span class="check-main"><span class="check-title"><code>${esc(r.entry)}</code>${r.stale ? ' <span class="badge brass">未在模型列表中</span>' : ''}</span></span>
+        </label>`;
+      }).join('')}</div>`;
     }
 
     async function boot() {
@@ -3011,7 +3196,7 @@
         return `<div class="settings-stack">
           <section class="panel"><div class="panel-head"><h2>界面与行为</h2><span class="panel-note">作用于当前浏览器与所有新会话</span></div><div class="panel-body">
             ${rowHtml(scope, 'web.enter_to_send', '回车发送消息', '开启后，按 Enter 发送、Shift+Enter 换行；关闭后使用 Ctrl/⌘+Enter 发送。', switchHtml(scope, 'web.enter_to_send'))}
-            ${rowHtml(scope, 'web.notify_on_finish', '运行结束时通知', '窗口在后台时，用浏览器通知或提示音提醒你运行已经结束。', switchHtml(scope, 'web.notify_on_finish'))}
+            ${rowHtml(scope, 'web.notify_on_finish', '运行结束时通知', '运行结束时播放提示音；出现需要人工审批的调用时也会响铃提醒。', switchHtml(scope, 'web.notify_on_finish'))}
             ${rowHtml(scope, 'web.open_browser_on_start', '启动时打开浏览器', '服务启动后自动打开当前地址。', switchHtml(scope, 'web.open_browser_on_start'))}
             ${rowHtml(scope, 'web.session_days', '登录保持天数', '使用访问密码登录后，会话在多少天内有效。', numberHtml(scope, 'web.session_days', 'min="1" max="365"'), {})}
           </div></section>
@@ -3034,7 +3219,7 @@
           </div></section>
           <section class="panel"><div class="panel-head"><h2>上下文</h2></div><div class="panel-body">
             ${rowHtml(scope, 'context.window', '上下文窗口 tokens', '模型未单独设置上下文窗口时使用的默认值。', numberHtml(scope, 'context.window', 'min="1"'), {})}
-            ${rowHtml(scope, 'context.compact_at', '自动压缩阈值', '上下文占用达到窗口的比例时触发压缩，例如 0.8 表示 80%。', numberHtml(scope, 'context.compact_at', 'step="0.05" min="0.1" max="0.99"'), {})}
+            ${rowHtml(scope, 'context.compact_at', '自动压缩阈值', '上下文占用达到窗口的比例时触发压缩，例如 0.92 表示 92%。', numberHtml(scope, 'context.compact_at', 'step="0.01" min="0.1" max="0.99"'), {})}
             ${rowHtml(scope, 'context.compact_model', '压缩使用的模型', '留空使用当前会话模型；填写模型名可指定一个更便宜的模型来生成摘要。', textHtml(scope, 'context.compact_model', '留空使用当前模型', true), {})}
             ${rowHtml(scope, 'context.cache_warn_ratio', '缓存命中警告阈值', '缓存命中率低于该比例时在会话统计中给出提示。', numberHtml(scope, 'context.cache_warn_ratio', 'step="0.05" min="0" max="1"'), {})}
           </div></section>
@@ -3058,14 +3243,14 @@
       if (tab === 'tools') {
         return `<div class="settings-stack">
           <section class="panel"><div class="panel-head"><h2>工具输出与超时</h2></div><div class="panel-body">
-            ${rowHtml(scope, 'tools.max_output_bytes', '工具输出字节上限', '单次工具结果保存的最大字节数，超出部分会被截断。', numberHtml(scope, 'tools.max_output_bytes', 'min="1024" step="1024"'), {})}
+            ${rowHtml(scope, 'tools.max_output_bytes', '工具输出字节上限', '0 表示不限制（默认）；大于 0 时，单次工具结果保存的最大字节数，超出部分会被截断。', numberHtml(scope, 'tools.max_output_bytes', 'min="0" step="1024"'), {})}
             ${rowHtml(scope, 'tools.max_output_tokens', '工具结果 token 上限', '进入模型提示词的工具结果最大 token 数；完整输出仍保存在会话记录中。', numberHtml(scope, 'tools.max_output_tokens', 'min="256" step="256"'), {})}
             ${rowHtml(scope, 'tools.max_wait_ms', '单次工具调用超时（毫秒）', '工具调用超过该时长会被终止，例如 1800000 表示 30 分钟。', numberHtml(scope, 'tools.max_wait_ms', 'min="1000" step="1000"'), {})}
             ${rowHtml(scope, 'tools.readonly_commands', '只读命令白名单', '每行一条命令前缀。在拒绝与 AI 审批模式下，命中白名单的简单命令无需审批即可执行。', textareaHtml(scope, 'tools.readonly_commands', 7, 'git status\ngit diff\nls', true), {})}
           </div></section>
           <section class="panel"><div class="panel-head"><h2>AI 审批</h2><span class="panel-note">主代理的审批模式在工作区页面的「设置」页签选择；子代理始终使用 AI 审批，不会交回用户</span></div><div class="panel-body">
-            ${rowHtml(scope, 'policy.approval_model', '审批使用的模型', '留空使用当前模型。审批模型只做允许、拒绝或交给用户判断的裁决。', textHtml(scope, 'policy.approval_model', '留空使用当前模型', true), {})}
-            ${rowHtml(scope, 'policy.approval_prompt', '审批判断规则', '告诉审批模型哪些操作可以直接允许、哪些必须拒绝、哪些交回用户确认。', longTextHtml(scope, 'policy.approval_prompt', 12, ''), {})}
+            ${rowHtml(scope, 'policy.approval_model', '审批使用的模型', '留空使用当前模型。列表来自「模型」页面已配置的模型；审批模型只做允许或拒绝的裁决。', approvalModelHtml(scope), { controlClass: 'wide' })}
+            ${rowHtml(scope, 'policy.approval_prompt', '审批判断规则', '默认放行：仅明确危险、恶意或不可逆的操作才拒绝，其余一律放行；AI 拒绝时主代理会转交给你确认（30 秒超时按拒绝处理）。', longTextHtml(scope, 'policy.approval_prompt', 12, ''), {})}
           </div></section>
           ${saveBarHtml(scope)}
         </div>`;
@@ -3074,7 +3259,7 @@
         return `<div class="settings-stack">
           <section class="panel"><div class="panel-head"><h2>子代理</h2><span class="panel-note">子代理由主代理按任务创建，共享当前工作区；内置工具、MCP 与技能范围继承主代理，工具调用统一由 AI 审批</span></div><div class="panel-body">
             ${rowHtml(scope, 'subagents.max_per_session', '单会话并发上限', '一个会话最多同时运行多少个子代理。', numberHtml(scope, 'subagents.max_per_session', 'min="1" max="16"'), {})}
-            ${rowHtml(scope, 'subagents.allowed_models', '允许使用的模型', '每行一个 provider/model。留空表示允许所有已配置模型。', textareaHtml(scope, 'subagents.allowed_models', 5, 'openai/gpt-4.1-mini', true), {})}
+            ${rowHtml(scope, 'subagents.allowed_models', '允许使用的模型', '勾选子代理可以使用的模型；不勾选任何模型表示允许所有已配置模型。列表来自「模型」页面已配置的模型。', `<div class="model-multi-wrap"><div class="row-sub" id="allowed-models-summary">${esc(allowedModelsSummary(scope))}</div>${allowedModelsHtml(scope)}</div>`, { rowClass: 'is-col' })}
           </div></section>
           ${saveBarHtml(scope)}
         </div>`;
@@ -3245,6 +3430,10 @@
       if (kind === 'checkbox-group') {
         const boxes = Array.from(page().querySelectorAll(`[data-cfg-key="${key}"][data-cfg-scope="${scope}"]`));
         markPending(scope, key, boxes.filter((b) => b.checked).map((b) => b.value));
+        if (key === 'subagents.allowed_models') {
+          const sum = page().querySelector('#allowed-models-summary');
+          if (sum) sum.textContent = allowedModelsSummary(scope);
+        }
       }
     }
 
@@ -3450,9 +3639,764 @@
     return () => { disposed = true; };
   }
 
+  // ---------- schedules ----------
+  const SCHED_EFFORTS = [
+    { value: '', label: '默认（跟随配置）' },
+    { value: 'low', label: '低' },
+    { value: 'medium', label: '中' },
+    { value: 'high', label: '高' },
+  ];
+  const SCHED_DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  function schedParseMs(v) {
+    if (v == null || v === '') return null;
+    const raw = typeof v === 'number' ? v : new Date(v).getTime();
+    if (!isFinite(raw) || isNaN(raw)) return null;
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  // Beijing time (UTC+8) helpers independent of the browser timezone.
+  function schedBj(ms) {
+    const d = new Date(ms + 8 * 3600 * 1000);
+    return {
+      y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(),
+      h: d.getUTCHours(), mi: d.getUTCMinutes(), dow: SCHED_DOW[d.getUTCDay()],
+    };
+  }
+  function schedFmtTime(ms) {
+    if (ms == null) return '—';
+    const b = schedBj(ms);
+    return String(b.h).padStart(2, '0') + ':' + String(b.mi).padStart(2, '0');
+  }
+  function schedFmtDateLong(ms) {
+    if (ms == null) return '';
+    const b = schedBj(ms);
+    return b.mo + ' 月 ' + b.d + ' 日 ' + b.dow;
+  }
+  function schedCountdown(ms, now) {
+    const diff = ms - (now == null ? Date.now() : now);
+    if (diff <= 0) return '即将触发';
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return '还有不到 1 分钟';
+    const days = Math.floor(min / 1440);
+    const hours = Math.floor((min % 1440) / 60);
+    const mins = min % 60;
+    if (days > 0) return hours > 0 ? `还有 ${days} 天 ${hours} 小时` : `还有 ${days} 天`;
+    if (hours > 0) return `还有 ${hours} 小时 ${mins} 分`;
+    return `还有 ${mins} 分`;
+  }
+  function schedFmtDate(v) {
+    const t = schedParseMs(v);
+    if (t == null) return '—';
+    const b = schedBj(t);
+    const pad = (x) => String(x).padStart(2, '0');
+    return b.y + '-' + pad(b.mo) + '-' + pad(b.d) + ' ' + pad(b.h) + ':' + pad(b.mi);
+  }
+  const SCHED_RUN_STATUS = {
+    running: { label: '运行中', cls: 'brass' },
+    done: { label: '完成', cls: 'pine' },
+    error: { label: '失败', cls: 'red' },
+    canceled: { label: '已取消', cls: 'outline' },
+  };
+  function schedEffortLabel(v) {
+    const f = SCHED_EFFORTS.find((e) => e.value === (v || ''));
+    return f ? f.label : (v || '默认');
+  }
+  function schedRunBadge(status) {
+    const meta = SCHED_RUN_STATUS[status] || { label: status || '未知', cls: '' };
+    return `<span class="badge ${meta.cls}">${esc(meta.label)}</span>`;
+  }
+  function schedModelText(s) {
+    if (!s || (!s.model_provider && !s.model)) return '默认模型';
+    let out = [s.model_provider, s.model].filter(Boolean).join(' / ');
+    if (s.reasoning_effort) out += ' · 推理 ' + schedEffortLabel(s.reasoning_effort);
+    return out;
+  }
+
+  async function mountSchedules(el, ctx) {
+    let disposed = false;
+    let schedules = [];
+    let projects = [];
+    let config = null;
+    let loading = true;
+    let loadError = null;
+    const pending = new Set();
+    let editorModal = null;
+    let runsModal = null;
+    let runsModalId = null;
+    let runsLoading = false;
+    let tickTimer = null;
+    const page = () => el.querySelector('.page');
+
+    function projectMap() {
+      const map = new Map();
+      (projects || []).forEach((entry) => {
+        const p = entry && entry.project ? entry.project : entry;
+        if (p && p.id) map.set(p.id, p);
+      });
+      return map;
+    }
+    // Models configured on the 模型 page, grouped by provider, read from the
+    // same /config view the settings page uses.
+    function schedCatalog() {
+      const out = [];
+      const m = config && config.config ? config.config.model : null;
+      const providers = (m && m.providers) || {};
+      Object.keys(providers).forEach((pid) => {
+        const p = providers[pid] || {};
+        const models = Array.isArray(p.models) ? p.models.filter((x) => typeof x === 'string' && x.trim()) : [];
+        if (models.length) out.push({ id: pid, name: p.name || pid, models });
+      });
+      if (!out.length && m && typeof m.model === 'string' && m.model.trim()) {
+        out.push({ id: m.provider || '', name: m.provider || '当前模型', models: [m.model] });
+      }
+      return out;
+    }
+
+    function stopTicker() {
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    }
+    function nextCronTask() {
+      let best = null;
+      let bestMs = null;
+      schedules.forEach((s) => {
+        if (!s.enabled || s.trigger_kind !== 'cron') return;
+        const ms = schedParseMs(s.next_run_at);
+        if (ms == null) return;
+        if (bestMs == null || ms < bestMs) { best = s; bestMs = ms; }
+      });
+      return best ? { task: best, ms: bestMs } : null;
+    }
+    function tick() {
+      if (disposed) { stopTicker(); return; }
+      const board = el.querySelector('[data-sched-board]');
+      if (!board) { stopTicker(); return; }
+      const now = Date.now();
+      const next = nextCronTask();
+      if (next && next.ms <= now) { stopTicker(); load(); return; }
+      const countEl = board.querySelector('[data-sched-next-count]');
+      if (countEl && next) countEl.textContent = schedCountdown(next.ms, now);
+      const nowEl = board.querySelector('[data-sched-ribbon-now]');
+      if (nowEl) nowEl.textContent = schedFmtTime(now);
+    }
+    function startTicker() {
+      stopTicker();
+      if (disposed) return;
+      if (!el.querySelector('[data-sched-board]')) return;
+      tickTimer = setInterval(tick, 30000);
+    }
+
+    async function load() {
+      if (!page()) el.innerHTML = `<div class="page-scroll"><div class="page">${loadingHtml('正在加载定时任务…')}</div></div>`;
+      try {
+        const res = await Promise.all([
+          api('/schedules'),
+          api('/projects').catch(() => []),
+          api('/config').catch(() => null),
+        ]);
+        if (disposed) return;
+        const raw = res[0];
+        schedules = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.schedules) ? raw.schedules : []);
+        projects = Array.isArray(res[1]) ? res[1] : [];
+        config = res[2];
+        loading = false;
+        loadError = null;
+      } catch (err) {
+        if (disposed) return;
+        loading = false;
+        loadError = err;
+      }
+      renderAll();
+    }
+
+    function boardHtml(now) {
+      const enabledCron = schedules
+        .filter((s) => s.enabled && s.trigger_kind === 'cron' && schedParseMs(s.next_run_at) != null)
+        .sort((a, b) => schedParseMs(a.next_run_at) - schedParseMs(b.next_run_at));
+      const enabledHooks = schedules.filter((s) => s.enabled && s.trigger_kind === 'webhook');
+      const running = schedules.filter((s) => s.running).length;
+      let time = '—';
+      let date = '没有待触发的任务';
+      let name = '';
+      let count = '';
+      if (enabledCron.length) {
+        const next = enabledCron[0];
+        const ms = schedParseMs(next.next_run_at);
+        time = schedFmtTime(ms);
+        date = schedFmtDateLong(ms);
+        name = next.name || '未命名任务';
+        count = schedCountdown(ms, now);
+      } else if (enabledHooks.length) {
+        time = fmtNum(enabledHooks.length);
+        date = '个外部事件任务已就绪';
+        count = '等待外部事件推送';
+      }
+      const ticks = enabledCron.map((s) => {
+        const ms = schedParseMs(s.next_run_at);
+        const pos = Math.max(0, Math.min(1, (ms - now) / 86400000)) * 100;
+        const hm = schedFmtTime(ms);
+        const nm = s.name || '未命名任务';
+        return `<span class="sched-tick${pos > 88 ? ' is-edge' : ''}" style="left:${pos.toFixed(2)}%" title="${esc(nm)} · ${esc(hm)}"><span class="sched-tick-dot"></span><span class="sched-tick-label">${esc(hm)}</span></span>`;
+      }).join('');
+      const nowText = schedFmtTime(now);
+      return `<section class="sched-board" data-sched-board>
+        <div class="sched-board-left">
+          <div class="sched-board-label">${icon('clock', 14)} 下一次触发</div>
+          <div class="sched-next-time" data-sched-next-time>${esc(time)}</div>
+          <div class="sched-next-meta"><span data-sched-next-date>${esc(date)}</span><span class="sched-next-task" data-sched-next-name>${esc(name)}</span></div>
+          <div class="sched-next-count" data-sched-next-count>${esc(count)}</div>
+        </div>
+        <div class="sched-ribbon">
+          <div class="sched-ribbon-head">
+            <span class="sched-ribbon-title">未来 24 小时 · 北京时间</span>
+            ${running ? `<span class="sched-board-live"><span class="session-dot"></span>${esc(fmtNum(running))} 个正在运行</span>` : ''}
+          </div>
+          <div class="sched-ribbon-track">
+            <span class="sched-ribbon-now"><span class="sched-ribbon-now-label" data-sched-ribbon-now>${esc(nowText)}</span></span>
+            ${ticks}
+          </div>
+          <div class="sched-ribbon-foot"><span class="sched-legend-dot"></span><span>黄铜刻度 = 已启用任务的下次触发时间（北京时间）</span></div>
+        </div>
+      </section>`;
+    }
+
+    function rowHtml(s, pm) {
+      const proj = pm.get(s.project_id);
+      const projLabel = proj ? (basename(proj.root) || proj.root) : (s.cwd ? basename(s.cwd) : (s.project_id || '—'));
+      const projPath = proj ? proj.root : (s.cwd || '');
+      const busy = pending.has(s.id) || !!s.running;
+      const isWebhook = s.trigger_kind === 'webhook';
+      const lastStatus = s.running ? 'running' : s.last_status;
+      let whenHtml;
+      if (!isWebhook) {
+        const ms = schedParseMs(s.next_run_at);
+        let timeText = '—';
+        let subText = '';
+        if (!s.enabled) subText = '已停用';
+        else if (ms == null) subText = '未排期';
+        else { timeText = schedFmtTime(ms); subText = schedFmtDateLong(ms); }
+        whenHtml = `<div class="sched-when-time">${esc(timeText)}</div><div class="sched-when-sub">${esc(subText)}</div>`;
+      } else {
+        whenHtml = `<div class="sched-when-icon">${icon('globe', 16)}</div><div class="sched-when-sub">外部事件</div>`;
+      }
+      let triggerHtml;
+      if (!isWebhook) {
+        triggerHtml = `<code class="sched-code">${esc(s.cron_expr || '')}</code><span class="sched-trigger-note">北京时间</span>`;
+      } else {
+        triggerHtml = `<code class="sched-code is-block">POST /api/hooks/event</code>
+          <div class="sched-trigger-desc">type：<code>${esc(s.event_type || '')}</code> · 等待外部程序推送</div>`;
+      }
+      const lastText = s.last_run_at
+        ? `${schedFmtDate(s.last_run_at)}（${fmtRelative(s.last_run_at)}）`
+        : '尚未运行';
+      const metaHtml = [
+        `<span class="sched-meta-item" title="${esc(projPath || '')}">${icon('folder', 13)} ${esc(projLabel)}</span>`,
+        projPath ? `<span class="sched-path mono">${esc(projPath)}</span>` : '',
+        `<span class="sched-meta-item mono">${esc(schedModelText(s))}</span>`,
+        `<span class="sched-meta-item">${esc(fmtNum((s.messages || []).length))} 条消息</span>`,
+        `<span class="sched-meta-item">上次运行 ${esc(lastText)}</span>`,
+        lastStatus ? schedRunBadge(lastStatus) : '',
+        s.last_session_id ? `<a class="sched-session-link" href="#/chat/${encodeURIComponent(s.last_session_id)}">${icon('chat', 13)} 最近会话</a>` : '',
+      ].filter(Boolean).join('');
+      return `<div class="sched-row ${s.enabled ? 'is-enabled' : 'is-disabled'}${s.running ? ' is-running' : ''}" data-schedule-row="${esc(s.id)}">
+        <div class="sched-row-when">${whenHtml}</div>
+        <div class="sched-row-main">
+          <div class="sched-row-title">
+            <span class="sched-row-name">${esc(s.name || '未命名任务')}</span>
+            <span class="badge ${s.enabled ? 'pine' : ''}">${s.enabled ? '已启用' : '已停用'}</span>
+            ${s.running ? '<span class="badge brass">运行中</span>' : ''}
+          </div>
+          <div class="sched-row-trigger">${triggerHtml}</div>
+          <div class="sched-row-meta">${metaHtml}</div>
+          ${s.last_error ? `<div class="sched-row-error">${icon('alert', 14)}<span>${esc(s.last_error)}</span></div>` : ''}
+        </div>
+        <div class="sched-row-actions">
+          <button type="button" class="btn ghost sm" data-toggle="${esc(s.id)}" ${pending.has(s.id) ? 'disabled' : ''} aria-label="${s.enabled ? '停用任务' : '启用任务'}" title="${s.enabled ? '停用任务' : '启用任务'}">${s.enabled ? '停用' : '启用'}</button>
+          <button type="button" class="btn ghost sm" data-run="${esc(s.id)}" ${busy ? 'disabled' : ''} aria-label="立即运行" title="立即运行">${icon('play', 13)} 立即运行</button>
+          <button type="button" class="btn ghost sm" data-edit="${esc(s.id)}" aria-label="编辑" title="编辑">${icon('edit', 13)} 编辑</button>
+          <button type="button" class="btn ghost sm" data-runs="${esc(s.id)}" aria-label="运行记录" title="运行记录">${icon('list', 13)} 运行记录</button>
+          <button type="button" class="icon-btn sm" data-del="${esc(s.id)}" aria-label="删除定时任务" title="删除定时任务">${icon('trash', 15)}</button>
+        </div>
+      </div>`;
+    }
+
+    function sectionHtml(kind, title, list, emptyText, pm) {
+      const onCount = list.filter((s) => s.enabled).length;
+      return `<section class="sched-section" data-sched-section="${kind}">
+        <div class="sched-section-head"><h2>${esc(title)}</h2><span class="sched-section-count">${esc(fmtNum(list.length))} 个任务 · ${esc(fmtNum(onCount))} 个已启用</span></div>
+        ${list.length ? `<div class="sched-ledger">${list.map((s) => rowHtml(s, pm)).join('')}</div>` : `<div class="sched-section-empty">${esc(emptyText)}</div>`}
+      </section>`;
+    }
+
+    function renderAll() {
+      stopTicker();
+      if (!page()) return;
+      if (loading) { el.innerHTML = `<div class="page-scroll"><div class="page">${loadingHtml('正在加载定时任务…')}</div></div>`; return; }
+      if (loadError) {
+        el.innerHTML = `<div class="page-scroll"><div class="page">${errorHtml(loadError)}</div></div>`;
+        const b = el.querySelector('[data-retry]');
+        if (b) b.addEventListener('click', load);
+        return;
+      }
+      const pg = page();
+      const pm = projectMap();
+      const now = Date.now();
+      const hasAny = schedules.length > 0;
+      const cronList = schedules.filter((s) => s.trigger_kind !== 'webhook');
+      const hookList = schedules.filter((s) => s.trigger_kind === 'webhook');
+      pg.classList.add('sched-page');
+      pg.innerHTML = `${headHtml('定时', '按北京时间 cron 或外部 HTTP 事件，在工作区里新建会话，并逐条发送消息：每条等 AI 执行完再发下一条。',
+        `<button type="button" class="btn ghost" data-refresh-schedules aria-label="刷新" title="刷新">${icon('refresh', 14)} 刷新</button>
+         <button type="button" class="btn primary" data-add-schedule>${icon('plus', 15)} 新建定时任务</button>`)}
+        ${hasAny
+          ? boardHtml(now)
+            + sectionHtml('cron', '按时钟触发', cronList, '还没有 cron 定时任务。', pm)
+            + sectionHtml('webhook', '外部事件入口', hookList, '还没有外部事件任务。', pm)
+          : `<div class="sched-empty-sheet">${emptyHtml('clock', '还没有定时任务', '创建一个定时任务，让 EMA 按 cron 时间或外部 HTTP 事件自动在工作区里新建会话，并逐条引导对话：每条消息等 AI 执行完再发下一条。', `<button class="btn primary" data-add-schedule>${icon('plus', 15)} 新建定时任务</button>`)}</div>`}`;
+      startTicker();
+    }
+
+    function runRow(r) {
+      const dur = r.ended_at != null && r.started_at != null
+        ? fmtDuration(Math.max(0, r.ended_at - r.started_at))
+        : (r.status === 'running' ? '进行中' : '—');
+      const trigger = r.trigger === 'manual' ? '手动触发'
+        : (r.trigger === 'webhook' ? '外部事件' : (r.trigger === 'command' ? '外部事件（旧记录）' : 'Cron'));
+      const link = r.session_id
+        ? `<a class="btn ghost sm" href="#/chat/${encodeURIComponent(r.session_id)}">${icon('chat', 13)} 查看会话</a>`
+        : '';
+      return `<div class="sched-run">
+        <div class="sched-run-when">
+          <span class="sched-run-time">${esc(schedFmtDate(r.started_at))}</span>
+          <span class="sched-run-rel">${esc(fmtRelative(r.started_at))}</span>
+        </div>
+        <div class="sched-run-main">
+          <div class="sched-run-head">${schedRunBadge(r.status)}<span class="row-sub">${esc(trigger)} · 耗时 ${esc(dur)}</span></div>
+          ${r.detail ? `<div class="sched-run-detail">${esc(r.detail)}</div>` : ''}
+          ${r.error ? `<div class="sched-run-error">${icon('alert', 13)}<span>${esc(r.error)}</span></div>` : ''}
+        </div>
+        <div class="sched-run-link">${link}</div>
+      </div>`;
+    }
+
+    async function loadRuns() {
+      const id = runsModalId;
+      if (!id || !runsModal || runsLoading) return;
+      const body = runsModal.$('[data-runs-body]');
+      if (!body) return;
+      runsLoading = true;
+      try {
+        const raw = await api('/schedules/' + encodeURIComponent(id) + '/runs?limit=50');
+        if (disposed || runsModalId !== id) return;
+        const runs = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.runs) ? raw.runs : []);
+        body.innerHTML = runs.length
+          ? `<div class="sched-runs">${runs.map(runRow).join('')}</div>`
+          : emptyHtml('list', '还没有运行记录', '任务触发后，这里会显示每次运行的时间、状态与结果。');
+      } catch (err) {
+        if (disposed || runsModalId !== id) return;
+        body.innerHTML = errorHtml(err, '重试');
+        const b = body.querySelector('[data-retry]');
+        if (b) b.addEventListener('click', loadRuns);
+      } finally {
+        runsLoading = false;
+      }
+    }
+
+    function openRuns(s) {
+      if (runsModal) { try { runsModal.close(); } catch (e) {} runsModal = null; runsModalId = null; }
+      runsModalId = s.id;
+      let modal;
+      modal = openModal({
+        label: '运行记录',
+        size: 'lg',
+        html: `<div class="modal-head"><h2 class="modal-title">运行记录 · ${esc(s.name || '未命名任务')}</h2>
+          <p class="modal-desc">最近 50 次运行，新的在前。手动运行与定时触发都会记录在这里。</p></div>
+          <div class="modal-body sched-runs-body" data-runs-body>${loadingHtml('正在加载运行记录…')}</div>
+          <div class="modal-foot"><button type="button" class="btn ghost" data-runs-close>关闭</button>
+            <button type="button" class="btn primary" data-runs-refresh>${icon('refresh', 14)} 刷新</button></div>`,
+        onMount(m) {
+          m.$('[data-runs-close]').addEventListener('click', () => m.close());
+          m.$('[data-runs-refresh]').addEventListener('click', () => loadRuns());
+        },
+        onClose() { if (runsModal === modal) { runsModal = null; runsModalId = null; } },
+      });
+      runsModal = modal;
+      loadRuns();
+    }
+
+    function openEditor(existing) {
+      if (editorModal) {
+        const nameInput = editorModal.$('input[name="name"]');
+        if (nameInput) { try { nameInput.focus(); } catch (e) {} }
+        return;
+      }
+      const isEdit = !!existing;
+      const s = existing || {
+        name: '', enabled: true, project_id: '', trigger_kind: 'cron', cron_expr: '0 9 * * *',
+        event_type: '', webhook_secret: '', model_provider: '', model: '',
+        reasoning_effort: '', messages: [{ role: 'user', content: '' }],
+      };
+      const pm = projectMap();
+      const catalog = schedCatalog();
+      let projectOpts = '<option value="">选择工作区</option>';
+      Array.from(pm.values()).forEach((p) => {
+        projectOpts += `<option value="${esc(p.id)}" ${p.id === s.project_id ? 'selected' : ''}>${esc(basename(p.root) || p.root)} · ${esc(p.root)}</option>`;
+      });
+      if (s.project_id && !pm.has(s.project_id)) {
+        projectOpts += `<option value="${esc(s.project_id)}" selected>${esc(s.project_id)}（不在工作区列表中）</option>`;
+      }
+      let providerOpts = '<option value="">使用默认模型</option>';
+      catalog.forEach((p) => {
+        providerOpts += `<option value="${esc(p.id)}" ${p.id === s.model_provider ? 'selected' : ''}>${esc(p.name || p.id)}</option>`;
+      });
+      if (s.model_provider && !catalog.some((p) => p.id === s.model_provider)) {
+        providerOpts += `<option value="${esc(s.model_provider)}" selected>${esc(s.model_provider)}（不在模型配置中）</option>`;
+      }
+      const effortOpts = SCHED_EFFORTS.map((o) => `<option value="${esc(o.value)}" ${(s.reasoning_effort || '') === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+      let msgs = Array.isArray(s.messages) && s.messages.length
+        ? s.messages.map((m) => ({ content: (m && m.content) || '' }))
+        : [{ content: '' }];
+      let trigger = s.trigger_kind === 'webhook' ? 'webhook' : 'cron';
+      let rotateSecret = false;
+      let currentProvider = s.model_provider || '';
+      let currentModel = s.model || '';
+
+      function modelOptionsHtml(provider, selected) {
+        if (!provider) return '<option value="">使用默认模型</option>';
+        const cat = catalog.find((p) => p.id === provider);
+        const models = cat ? cat.models.slice() : [];
+        if (selected && !models.includes(selected)) models.push(selected);
+        if (!models.length) return '<option value="">该提供方没有已配置的模型</option>';
+        return models.map((m) => `<option value="${esc(m)}" ${m === selected ? 'selected' : ''}>${esc(m)}</option>`).join('');
+      }
+
+      function msgRowHtml(m, i, total) {
+        return `<div class="sched-msg" data-msg-row="${i}">
+          <div class="sched-msg-side">
+            <span class="sched-msg-index">${String(i + 1).padStart(2, '0')}</span>
+            <div class="sched-msg-tools">
+              <button type="button" class="icon-btn sm" data-msg-up="${i}" ${i === 0 ? 'disabled' : ''} title="上移" aria-label="上移">${icon('arrowUp', 14)}</button>
+              <button type="button" class="icon-btn sm" data-msg-down="${i}" ${i === total - 1 ? 'disabled' : ''} title="下移" aria-label="下移">${icon('arrowDown', 14)}</button>
+              <button type="button" class="icon-btn sm" data-msg-del="${i}" title="删除" aria-label="删除消息" ${total <= 1 ? 'disabled' : ''}>${icon('trash', 14)}</button>
+            </div>
+          </div>
+          <textarea class="textarea sched-msg-content" rows="2" data-msg-content="${i}" placeholder="发送给模型的消息内容" spellcheck="false">${esc(m.content)}</textarea>
+        </div>`;
+      }
+      function messagesHtml() {
+        return msgs.map((m, i) => msgRowHtml(m, i, msgs.length)).join('');
+      }
+
+      let modal;
+      modal = openModal({
+        label: isEdit ? '编辑定时任务' : '新建定时任务',
+        size: 'lg',
+        dismissable: false,
+        html: `<form class="modal-form" id="sched-form" novalidate>
+          <div class="modal-head"><h2 class="modal-title">${isEdit ? '编辑定时任务' : '新建定时任务'}</h2>
+            <p class="modal-desc">到点后会在所选工作区新建会话，并按顺序逐条发送下面的消息：每条等 AI 执行完成后才发下一条。</p></div>
+          <div class="modal-body">
+            <label class="field"><span class="field-label">名称</span>
+              <input class="input" name="name" value="${esc(s.name || '')}" placeholder="例如 每日站会纪要" autocomplete="off">
+            </label>
+            <label class="field"><span class="field-label">工作区</span>
+              <select class="select" name="project_id">${projectOpts}</select>
+              <span class="field-hint">${pm.size ? '触发后在这个工作区里新建会话，逐条发送消息。' : '还没有工作区，请先在「工作区」页面添加一个目录。'}</span>
+            </label>
+            <div class="field"><span class="field-label">触发方式</span>
+              <div class="seg-control" data-trigger-seg>
+                <button type="button" data-trigger="cron">Cron（北京时间）</button>
+                <button type="button" data-trigger="webhook">外部事件（HTTP）</button>
+              </div>
+            </div>
+            <div data-pane="cron">
+              <label class="field"><span class="field-label">Cron 表达式</span>
+                <input class="input mono" name="cron_expr" value="${esc(s.cron_expr || '')}" placeholder="0 9 * * *" autocomplete="off" spellcheck="false">
+                <span class="field-hint">5 段，空格分隔：分 时 日 月 星期，按北京时间（UTC+8）。常用：<code>0 9 * * *</code> 每天 09:00；<code>*/15 * * * *</code> 每 15 分钟；<code>30 8 * * 1-5</code> 工作日 08:30。</span>
+              </label>
+              <div class="sched-cron-presets" aria-label="常用 cron 示例">
+                <button type="button" class="sched-preset" data-cron-preset="0 9 * * *">0 9 * * *</button>
+                <button type="button" class="sched-preset" data-cron-preset="*/15 * * * *">*/15 * * * *</button>
+                <button type="button" class="sched-preset" data-cron-preset="30 8 * * 1-5">30 8 * * 1-5</button>
+              </div>
+            </div>
+            <div data-pane="webhook" hidden>
+              <label class="field"><span class="field-label">外部事件 type</span>
+                <input class="input mono" name="event_type" value="${esc(s.event_type || '')}" placeholder="deploy.done" autocomplete="off" spellcheck="false">
+                <span class="field-hint">外部程序向 <code>POST /api/hooks/event</code> 发送 JSON，其中 <code>type</code> 字段等于这个值就会触发本任务（仅字母、数字、-、_、.，最长 64 个字符）。</span>
+              </label>
+              <div class="field" data-secret-box>
+                <span class="field-label">外部事件密钥</span>
+                ${s.webhook_secret ? `<div class="sched-secret-row">
+                  <input class="input mono sched-secret-input" readonly value="${esc(s.webhook_secret)}" aria-label="外部事件密钥">
+                  <button type="button" class="btn ghost sm" data-copy-secret>${icon('copy', 13)} 复制密钥</button>
+                  <button type="button" class="btn ghost sm" data-rotate-secret>${icon('refresh', 13)} 重置密钥</button>
+                </div>
+                <div class="sched-rotate-note" data-rotate-note hidden>保存后将生成新密钥，旧密钥立即失效</div>` : `<span class="field-hint">创建后自动生成密钥；保存后可在编辑页复制。</span>`}
+              </div>
+              <div class="field"><span class="field-label">调用示例</span>
+                <pre class="sched-hook-example">curl -X POST http://127.0.0.1:3000/api/hooks/event \
+  -H 'Content-Type: application/json' \
+  -H 'X-EMA-Secret: &lt;密钥&gt;' \
+  -d '{"type":"${esc(s.event_type || 'deploy.done')}","msg":"构建成功"}'</pre>
+              </div>
+            </div>
+            <div class="field"><span class="field-label">模型</span>
+              <div class="form-row">
+                <label class="field"><span class="field-label">提供方</span>
+                  <select class="select" name="model_provider">${providerOpts}</select>
+                </label>
+                <label class="field"><span class="field-label">模型</span>
+                  <select class="select" name="model">${modelOptionsHtml(currentProvider, currentModel)}</select>
+                </label>
+              </div>
+              <span class="field-hint">留空表示使用配置的默认模型。</span>
+            </div>
+            <label class="field"><span class="field-label">推理强度</span>
+              <select class="select" name="reasoning_effort">${effortOpts}</select>
+            </label>
+            <div class="field"><div class="sched-msg-head"><span class="field-label">对话消息（逐条引导）</span>
+                <div class="row-actions">
+                  <button type="button" class="btn ghost sm" data-msg-sample>${icon('spark', 13)} 插入示例</button>
+                  <button type="button" class="btn ghost sm" data-msg-add>${icon('plus', 13)} 添加消息</button>
+                </div></div>
+              <div class="sched-msgs" data-msgs>${messagesHtml()}</div>
+              <span class="field-hint">按顺序逐条发送：每条等 AI 执行完成后才发下一条；至少一条消息。外部事件触发时，消息里的 <code>{{msg}}</code> 会替换为推送的 msg 字段（cron 与手动触发时为空）。</span>
+            </div>
+            <div class="login-error" id="sched-error" role="alert"></div>
+          </div>
+          <div class="modal-foot"><button type="button" class="btn ghost" data-act="cancel">取消</button>
+            <button type="submit" class="btn primary">${isEdit ? '保存更改' : '创建定时任务'}</button></div>
+        </form>`,
+        onMount(m) {
+          const form = m.$('#sched-form');
+          const errEl = m.$('#sched-error');
+          const msgsBox = m.$('[data-msgs]');
+          const showErr = (text) => { errEl.textContent = text; errEl.classList.add('is-visible'); };
+          const clearErr = () => { errEl.textContent = ''; errEl.classList.remove('is-visible'); };
+
+          function syncTrigger() {
+            m.$$('[data-trigger]').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-trigger') === trigger));
+            const cp = m.$('[data-pane="cron"]');
+            const op = m.$('[data-pane="webhook"]');
+            if (cp) cp.hidden = trigger !== 'cron';
+            if (op) op.hidden = trigger !== 'webhook';
+          }
+          function syncModel() {
+            const sel = form.model;
+            currentProvider = form.model_provider.value;
+            if (!currentProvider) currentModel = '';
+            else {
+              const cat = catalog.find((p) => p.id === currentProvider);
+              const models = cat ? cat.models : [];
+              if (!currentModel || (models.length && !models.includes(currentModel))) currentModel = models[0] || '';
+            }
+            sel.innerHTML = modelOptionsHtml(currentProvider, currentModel);
+            sel.disabled = !currentProvider;
+            sel.value = currentModel;
+          }
+          function syncMsgs() {
+            msgsBox.innerHTML = messagesHtml();
+          }
+          function readMsgs() {
+            const rows = m.$$('[data-msg-row]', msgsBox);
+            msgs = rows.map((row) => ({
+              content: (row.querySelector('[data-msg-content]') || {}).value || '',
+            }));
+          }
+
+          m.$$('[data-trigger]').forEach((b) => b.addEventListener('click', () => {
+            trigger = b.getAttribute('data-trigger') === 'webhook' ? 'webhook' : 'cron';
+            syncTrigger();
+          }));
+          m.$$('[data-copy-secret]').forEach((b) => b.addEventListener('click', () => {
+            copyText(s.webhook_secret || '', '已复制密钥');
+          }));
+          m.$$('[data-rotate-secret]').forEach((b) => b.addEventListener('click', () => {
+            rotateSecret = true;
+            const note = m.$('[data-rotate-note]');
+            if (note) note.hidden = false;
+            b.disabled = true;
+            b.textContent = '保存后重置';
+          }));
+          form.model_provider.addEventListener('change', () => {
+            currentModel = '';
+            syncModel();
+          });
+          form.model.addEventListener('change', () => { currentModel = form.model.value; });
+          m.$('[data-msg-add]').addEventListener('click', () => {
+            readMsgs();
+            msgs.push({ content: '' });
+            syncMsgs();
+          });
+          m.$('[data-msg-sample]').addEventListener('click', () => {
+            readMsgs();
+            const last = msgs[msgs.length - 1];
+            if (msgs.length === 1 && !last.content.trim()) {
+              msgs = [
+                { content: '请查看最近的 git 提交和未提交改动，总结今天的工作进展。' },
+                { content: '好的，请按模块列出改动点，并标出需要我确认的风险项。' },
+              ];
+            } else {
+              msgs.push({ content: '请继续，按同样的格式输出下一步建议。' });
+            }
+            syncMsgs();
+          });
+          msgsBox.addEventListener('click', (e) => {
+            const up = e.target.closest('[data-msg-up]');
+            const down = e.target.closest('[data-msg-down]');
+            const del = e.target.closest('[data-msg-del]');
+            if (!up && !down && !del) return;
+            e.preventDefault();
+            readMsgs();
+            if (up) {
+              const i = Number(up.getAttribute('data-msg-up'));
+              if (i > 0) { const t = msgs[i - 1]; msgs[i - 1] = msgs[i]; msgs[i] = t; }
+            } else if (down) {
+              const i = Number(down.getAttribute('data-msg-down'));
+              if (i < msgs.length - 1) { const t = msgs[i + 1]; msgs[i + 1] = msgs[i]; msgs[i] = t; }
+            } else if (del) {
+              const i = Number(del.getAttribute('data-msg-del'));
+              if (msgs.length > 1) msgs.splice(i, 1);
+            }
+            syncMsgs();
+          });
+          m.$('[data-act="cancel"]').addEventListener('click', () => m.close());
+          m.$$('[data-cron-preset]').forEach((b) => b.addEventListener('click', () => {
+            form.cron_expr.value = b.getAttribute('data-cron-preset') || '';
+            try { form.cron_expr.focus(); } catch (e) {}
+          }));
+
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            clearErr();
+            readMsgs();
+            const name = form.name.value.trim();
+            if (!name) { showErr('请填写任务名称。'); form.name.focus(); return; }
+            const projectId = form.project_id.value;
+            if (!projectId) { showErr('请选择工作区。'); form.project_id.focus(); return; }
+            const body = {
+              name, enabled: isEdit ? !!s.enabled : true, project_id: projectId, trigger_kind: trigger,
+              cron_expr: form.cron_expr.value.trim(),
+              event_type: trigger === 'webhook' ? form.event_type.value.trim() : '',
+              model_provider: form.model_provider.value,
+              model: form.model_provider.value ? form.model.value : '',
+              reasoning_effort: form.reasoning_effort.value,
+              messages: msgs.map((x) => ({ content: x.content.trim() })),
+            };
+            if (trigger === 'cron') {
+              if (!body.cron_expr) { showErr('请填写 cron 表达式。'); form.cron_expr.focus(); return; }
+              if (body.cron_expr.split(/\s+/).length !== 5) { showErr('cron 表达式需要 5 段（分 时 日 月 星期），例如 0 9 * * *。'); form.cron_expr.focus(); return; }
+            } else {
+              if (!body.event_type) { showErr('请填写外部事件 type。'); form.event_type.focus(); return; }
+              if (!/^[A-Za-z0-9._-]{1,64}$/.test(body.event_type)) { showErr('外部事件 type 只能包含字母、数字、-、_、.，最长 64 个字符。'); form.event_type.focus(); return; }
+              if (isEdit && rotateSecret) body.rotate_secret = true;
+            }
+            if (!body.messages.length) { showErr('至少需要一条消息。'); return; }
+            if (body.messages.some((x) => !x.content)) { showErr('每条消息的内容都不能为空。'); return; }
+            m.setBusy(true);
+            try {
+              if (isEdit) await api('/schedules/' + encodeURIComponent(existing.id), { method: 'PATCH', body });
+              else await api('/schedules', { method: 'POST', body });
+              m.close();
+              toast(isEdit ? '定时任务已保存' : '定时任务已创建', 'success');
+              await load();
+            } catch (err) {
+              showErr(err.message || '保存失败');
+              m.setBusy(false);
+            }
+          });
+          syncTrigger();
+          syncModel();
+        },
+        onClose() { if (editorModal === modal) editorModal = null; },
+      });
+      editorModal = modal;
+    }
+
+    async function patchSchedule(s, body, okMsg) {
+      if (pending.has(s.id)) return;
+      pending.add(s.id);
+      renderAll();
+      try {
+        await api('/schedules/' + encodeURIComponent(s.id), { method: 'PATCH', body });
+        toast(okMsg || '已保存', 'success');
+      } catch (err) {
+        toast(err.message || '操作失败', 'error');
+      }
+      pending.delete(s.id);
+      await load();
+    }
+
+    el.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-add-schedule]')) { e.preventDefault(); openEditor(null); return; }
+      if (e.target.closest('[data-refresh-schedules]')) { e.preventDefault(); await load(); return; }
+      const toggle = e.target.closest('[data-toggle]');
+      if (toggle) {
+        const s = schedules.find((x) => x.id === toggle.getAttribute('data-toggle'));
+        if (s) await patchSchedule(s, { enabled: !s.enabled }, s.enabled ? '已停用定时任务' : '已启用定时任务');
+        return;
+      }
+      const run = e.target.closest('[data-run]');
+      if (run) {
+        const s = schedules.find((x) => x.id === run.getAttribute('data-run'));
+        if (!s || pending.has(s.id)) return;
+        pending.add(s.id);
+        renderAll();
+        try {
+          await api('/schedules/' + encodeURIComponent(s.id) + '/run', { method: 'POST', body: {} });
+          toast('已触发运行', 'success');
+        } catch (err) {
+          toast(err.message || '触发运行失败', 'error');
+        }
+        pending.delete(s.id);
+        await load();
+        if (runsModal && runsModalId === s.id) loadRuns();
+        return;
+      }
+      const edit = e.target.closest('[data-edit]');
+      if (edit) {
+        const s = schedules.find((x) => x.id === edit.getAttribute('data-edit'));
+        if (s) openEditor(s);
+        return;
+      }
+      const runs = e.target.closest('[data-runs]');
+      if (runs) {
+        const s = schedules.find((x) => x.id === runs.getAttribute('data-runs'));
+        if (s) openRuns(s);
+        return;
+      }
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        const s = schedules.find((x) => x.id === del.getAttribute('data-del'));
+        if (!s) return;
+        const ok = await confirmDialog({
+          title: '删除这个定时任务？',
+          message: `“${s.name || '未命名任务'}”会被移除，之后不会再自动触发；已有的会话与运行记录仍会保留。`,
+          confirmLabel: '删除定时任务', danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api('/schedules/' + encodeURIComponent(s.id), { method: 'DELETE' });
+          toast('定时任务已删除', 'success');
+          await load();
+        } catch (err) {
+          toast(err.message || '删除失败', 'error');
+        }
+      }
+    });
+
+    await load();
+    return () => {
+      disposed = true;
+      stopTicker();
+      if (editorModal) { try { editorModal.close(); } catch (e) {} editorModal = null; }
+      if (runsModal) { try { runsModal.close(); } catch (e) {} runsModal = null; runsModalId = null; }
+    };
+  }
+
   window.EMA = window.EMA || {};
   E.pages = {
     openNewSession,
+    createSessionInWorkspace,
     home: mountHome,
     workspace: mountWorkspace,
     prompts: mountPrompts,
@@ -3461,5 +4405,6 @@
     mcp: mountMcp,
     proxies: mountProxies,
     settings: mountSettings,
+    schedules: mountSchedules,
   };
 })();

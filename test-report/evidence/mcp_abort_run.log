@@ -1,8 +1,0 @@
-before {'threads': 7, 'fds': 20, 'children': [(2517094, '/usr/bin/python3 /tmp/ema-test/mcp_server.py')], 'rss': 22441984}
-abort sent at 0.04
-slow abort {'reason': 'canceled', 'run_id': 'b3999f2a26c39eace2b5fe87703365d6', 'type': 'run_end'} [(0.04, 'run_start', None, None, None, None), (0.04, 'turn_start', None, None, None, None), (0.04, 'turn_end', None, None, None, None), (0.04, 'policy_decision', 'toolbox', 'allow', None, 'reads are allowed'), (0.04, 'tool_start', 'toolbox', None, None, None), (0.04, 'tool_end', None, None, True, None), (0.04, 'turn_start', None, None, None, None), (0.04, 'turn_end', None, None, None, None)]
-after abort {'threads': 7, 'fds': 20, 'children': [(2517094, '/usr/bin/python3 /tmp/ema-test/mcp_server.py')], 'rss': 22441984}
-immediate echo None [(0.04, 'tool_start', 'toolbox', None, None, None), (0.04, 'tool_end', None, None, True, None), (0.04, 'turn_start', None, None, None, None), (0.04, 'turn_end', None, None, None, None), (0.04, 'policy_decision', 'mcp__mcp_test__echo', 'allow', None, 'reads are allowed'), (0.04, 'tool_start', 'mcp__mcp_test__echo', None, None, None)]
-waiting 25s...
-recovery echo {'reason': 'done', 'run_id': '31b01eefa4179ebfb1992ec6d1fa64bb', 'type': 'run_end'} [(0.04, 'tool_start', 'mcp__mcp_test__echo', None, None, None), (0.04, 'tool_end', None, None, True, None), (0.04, 'turn_start', None, None, None, None), (0.04, 'text_delta', None, None, None, None), (0.04, 'turn_end', None, None, None, None), (0.04, 'run_end', None, None, None, 'done')]
-final {'threads': 7, 'fds': 20, 'children': [(2517094, '/usr/bin/python3 /tmp/ema-test/mcp_server.py')], 'rss': 22441984}

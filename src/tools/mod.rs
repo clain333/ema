@@ -68,13 +68,6 @@ impl RunFiles {
     }
 }
 
-/// Optional per-spawn budget overrides. `None` uses the configured default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RoleBudget {
-    pub max_tokens: Option<u32>,
-    pub max_wall_clock_ms: Option<u64>,
-}
-
 /// Per-spawn model overrides chosen by the main agent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SubagentSpec {
@@ -92,7 +85,6 @@ pub trait RoleFacade: Send + Sync {
         task: &'a str,
         wait: bool,
         cancel: tokio_util::sync::CancellationToken,
-        budget: RoleBudget,
         spec: SubagentSpec,
     ) -> BoxFuture<'a, Result<String, String>>;
     fn list<'a>(&'a self) -> BoxFuture<'a, Vec<crate::store::role_repo::RoleRun>>;

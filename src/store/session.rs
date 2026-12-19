@@ -11,6 +11,14 @@ const SELECT_SESSION: &str = "SELECT id, kind, parent_session_id, project_id, cw
 /// Upper bound for an unsent composer draft stored in `sessions.meta`.
 pub const MAX_DRAFT_BYTES: usize = 1024 * 1024;
 
+/// Upper bound for the serialized "send after this run" queue stored in
+/// `sessions.meta.queued_after_run`. Larger than the draft limit because
+/// queued prompts may carry base64 images.
+pub const MAX_QUEUED_AFTER_RUN_BYTES: usize = 16 * 1024 * 1024;
+
+/// Upper bound for the number of entries in `meta.queued_after_run`.
+pub const MAX_QUEUED_AFTER_RUN_ITEMS: usize = 50;
+
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let kind: String = row.get(1)?;
     let meta: String = row.get(12)?;
@@ -290,18 +298,16 @@ impl Store {
         .await
     }
 
-    /// Store (or clear, when empty) the unsent composer draft in `meta.draft`.
-    /// Other `meta` keys are preserved, and `updated_at` is left untouched so
-    /// typing does not reorder the session list.
-    pub async fn set_session_draft(&self, id: &SessionId, draft: &str) -> Result<(), StoreError> {
-        if draft.len() > MAX_DRAFT_BYTES {
-            return Err(StoreError::Invalid(format!(
-                "draft exceeds {} bytes",
-                MAX_DRAFT_BYTES
-            )));
-        }
+    /// Update one key in `sessions.meta` (removing it when `value` is `None`),
+    /// preserving every other key and leaving `updated_at` untouched so
+    /// transient UI state does not reorder the session list.
+    async fn set_session_meta_key(
+        &self,
+        id: &SessionId,
+        key: &'static str,
+        value: Option<serde_json::Value>,
+    ) -> Result<(), StoreError> {
         let id = id.clone();
-        let draft = draft.to_string();
         self.call(move |conn| {
             let mut stmt = conn.prepare("SELECT meta FROM sessions WHERE id = ?1")?;
             let mut rows = stmt.query(rusqlite::params![id.as_str()])?;
@@ -315,10 +321,13 @@ impl Store {
                 meta = serde_json::json!({});
             }
             if let Some(obj) = meta.as_object_mut() {
-                if draft.is_empty() {
-                    obj.remove("draft");
-                } else {
-                    obj.insert("draft".to_string(), serde_json::Value::String(draft));
+                match value {
+                    Some(v) => {
+                        obj.insert(key.to_string(), v);
+                    }
+                    None => {
+                        obj.remove(key);
+                    }
                 }
             }
             conn.execute(
@@ -328,6 +337,54 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// Store (or clear, when empty) the unsent composer draft in `meta.draft`.
+    /// Other `meta` keys are preserved, and `updated_at` is left untouched so
+    /// typing does not reorder the session list.
+    pub async fn set_session_draft(&self, id: &SessionId, draft: &str) -> Result<(), StoreError> {
+        if draft.len() > MAX_DRAFT_BYTES {
+            return Err(StoreError::Invalid(format!(
+                "draft exceeds {} bytes",
+                MAX_DRAFT_BYTES
+            )));
+        }
+        let value = if draft.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::String(draft.to_string()))
+        };
+        self.set_session_meta_key(id, "draft", value).await
+    }
+
+    /// Store (or clear, when empty) the "send after this run" queue in
+    /// `meta.queued_after_run` so a page refresh keeps the pending list.
+    pub async fn set_session_queued_after_run(
+        &self,
+        id: &SessionId,
+        queue: &[crate::model::session::QueuedPrompt],
+    ) -> Result<(), StoreError> {
+        if queue.is_empty() {
+            return self
+                .set_session_meta_key(id, "queued_after_run", None)
+                .await;
+        }
+        if queue.len() > MAX_QUEUED_AFTER_RUN_ITEMS {
+            return Err(StoreError::Invalid(format!(
+                "queued prompt exceeds {} items",
+                MAX_QUEUED_AFTER_RUN_ITEMS
+            )));
+        }
+        let value = serde_json::to_value(queue).map_err(|e| StoreError::Json(e.to_string()))?;
+        let encoded = value.to_string();
+        if encoded.len() > MAX_QUEUED_AFTER_RUN_BYTES {
+            return Err(StoreError::Invalid(format!(
+                "queued prompt exceeds {} bytes",
+                MAX_QUEUED_AFTER_RUN_BYTES
+            )));
+        }
+        self.set_session_meta_key(id, "queued_after_run", Some(value))
+            .await
     }
 
     pub async fn idle_sessions(&self, older_than_ms: i64) -> Result<Vec<SessionId>, StoreError> {
@@ -442,6 +499,59 @@ mod tests {
         let huge = "x".repeat(MAX_DRAFT_BYTES + 1);
         assert!(matches!(
             store.set_session_draft(&id, &huge).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn session_queued_after_run_roundtrip_preserves_meta_and_updated_at() {
+        use crate::model::message::ImagePart;
+        use crate::model::session::QueuedPrompt;
+        let store = Store::open_in_memory().await.unwrap();
+        let mut s = sample("/tmp");
+        s.meta = serde_json::json!({"keep": "yes", "draft": "hi"});
+        let id = s.id.clone();
+        let updated_at = s.updated_at;
+        store.insert_session(s).await.unwrap();
+
+        let queue = vec![
+            QueuedPrompt {
+                text: "after one".into(),
+                images: vec![ImagePart {
+                    mime: "image/png".into(),
+                    data: "aGVsbG8=".into(),
+                }],
+            },
+            QueuedPrompt {
+                text: "after two".into(),
+                images: Vec::new(),
+            },
+        ];
+        store
+            .set_session_queued_after_run(&id, &queue)
+            .await
+            .unwrap();
+        let got = store.get_session(&id).await.unwrap();
+        assert_eq!(got.queued_after_run(), queue);
+        assert_eq!(got.draft(), "hi");
+        assert_eq!(got.meta["keep"], "yes");
+        assert_eq!(got.updated_at, updated_at);
+
+        // Clearing removes the key but leaves other meta untouched.
+        store.set_session_queued_after_run(&id, &[]).await.unwrap();
+        let got = store.get_session(&id).await.unwrap();
+        assert!(got.queued_after_run().is_empty());
+        assert!(got.meta.get("queued_after_run").is_none());
+        assert_eq!(got.draft(), "hi");
+        assert_eq!(got.meta["keep"], "yes");
+        assert_eq!(got.updated_at, updated_at);
+
+        let huge = vec![QueuedPrompt {
+            text: "x".repeat(MAX_QUEUED_AFTER_RUN_BYTES + 1),
+            images: Vec::new(),
+        }];
+        assert!(matches!(
+            store.set_session_queued_after_run(&id, &huge).await,
             Err(StoreError::Invalid(_))
         ));
     }

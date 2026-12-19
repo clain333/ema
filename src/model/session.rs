@@ -45,6 +45,16 @@ pub struct Session {
     pub meta: serde_json::Value,
 }
 
+/// One message waiting in the "send after this run" queue, stored in
+/// `sessions.meta.queued_after_run` so a page refresh does not lose it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::model::message::ImagePart>,
+}
+
 impl Session {
     /// Unsent composer text stored in `meta.draft`.
     pub fn draft(&self) -> String {
@@ -53,6 +63,16 @@ impl Session {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string()
+    }
+
+    /// Messages queued to be sent after the current run ends, stored in
+    /// `meta.queued_after_run`. Malformed entries are ignored rather than
+    /// breaking the snapshot.
+    pub fn queued_after_run(&self) -> Vec<QueuedPrompt> {
+        self.meta
+            .get("queued_after_run")
+            .and_then(|v| serde_json::from_value::<Vec<QueuedPrompt>>(v.clone()).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -141,5 +161,20 @@ mod tests {
         assert_eq!(session.draft(), "");
         session.meta = serde_json::json!({"draft": "hello"});
         assert_eq!(session.draft(), "hello");
+        assert!(session.queued_after_run().is_empty());
+        session.meta = serde_json::json!({
+            "queued_after_run": [
+                {"text": "next", "images": [{"mime": "image/png", "data": "abc"}]},
+                {"text": "plain"}
+            ]
+        });
+        let q = session.queued_after_run();
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].text, "next");
+        assert_eq!(q[0].images.len(), 1);
+        assert_eq!(q[0].images[0].data, "abc");
+        assert!(q[1].images.is_empty());
+        session.meta = serde_json::json!({"queued_after_run": "not an array"});
+        assert!(session.queued_after_run().is_empty());
     }
 }

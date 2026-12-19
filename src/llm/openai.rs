@@ -54,7 +54,8 @@ pub struct ChatParams {
     pub model: String,
     pub messages: Vec<Value>,
     pub tools: Value,
-    pub max_tokens: u32,
+    /// `None` omits `max_tokens` from the request body (provider default / unlimited).
+    pub max_tokens: Option<u32>,
     pub temperature: f32,
     pub reasoning_effort: Option<String>,
     pub prompt_cache_key: Option<String>,
@@ -106,9 +107,11 @@ pub fn request_body(p: &ChatParams) -> Value {
         "model": p.model,
         "messages": p.messages,
         "stream": p.stream,
-        "max_tokens": p.max_tokens,
         "temperature": p.temperature,
     });
+    if let Some(max_tokens) = p.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
     if p.stream {
         body["stream_options"] = json!({"include_usage": true});
     }
@@ -470,7 +473,7 @@ mod tests {
             model: "m".into(),
             messages: vec![json!({"role":"system","content":"hi"})],
             tools: json!([]),
-            max_tokens: 100,
+            max_tokens: Some(100),
             temperature: 0.2,
             reasoning_effort: Some("low".into()),
             prompt_cache_key: Some("s1".into()),
@@ -493,7 +496,12 @@ mod tests {
         assert_eq!(b["stream_options"]["include_usage"], json!(true));
         assert_eq!(b["reasoning_effort"], json!("low"));
         assert_eq!(b["prompt_cache_key"], json!("s1"));
+        assert_eq!(b["max_tokens"], json!(100));
         assert!(b.get("tools").is_none());
+        let mut unlimited = params();
+        unlimited.max_tokens = None;
+        let b = request_body(&unlimited);
+        assert!(b.get("max_tokens").is_none());
     }
 
     #[test]

@@ -112,6 +112,8 @@ id_type!(ProjectId, "project");
 id_type!(SegmentId, "segment");
 id_type!(LlmCallId, "llm call");
 id_type!(SkillId, "skill");
+id_type!(ScheduleId, "schedule");
+id_type!(ScheduleRunId, "schedule run");
 
 /// Project ids are `hex(sha256(root))[0..16]`, computed server side.
 pub fn project_id_for_root(root: &str) -> ProjectId {

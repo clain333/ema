@@ -184,6 +184,6 @@ mod tests {
         let text = snapshot.system_text();
         assert!(!text.contains("可用 skill（"));
         assert!(!text.contains("secret-skill"));
-        assert!(text.contains("只能通过 skill 工具获取"));
+        assert!(text.contains("`skill`：加载可复用专业流程"));
     }
 }

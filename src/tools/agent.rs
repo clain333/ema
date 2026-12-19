@@ -52,10 +52,10 @@ impl Tool for AgentTool {
         "agent"
     }
     fn description(&self) -> &'static str {
-        "Dispatch and control sub-agents. `op=spawn` starts a child agent with a self-contained task and returns immediately unless `wait=true`; multiple spawn calls issued in the same turn run concurrently. The child inherits the current workspace's enabled built-in tools, MCP servers and skills (except dispatch itself) and always uses AI approval for tool calls. You may choose the child's provider, model, reasoning_effort, max_output_tokens, temperature, max_tokens and max_wall_clock_ms, and attach skills whose prompt and script are prepended to the task. `op=list` reports this session's runs; `op=models` lists the models available for sub-agent spawn; `op=result` fetches a run's status and final report; `op=steer` queues a message for a running child (delivered at the next turn boundary); `op=abort` cancels one immediately."
+        "Dispatch and control sub-agents. `op=spawn` starts a child agent with a self-contained task and returns immediately unless `wait=true`; multiple spawn calls issued in the same turn run concurrently. The child inherits the current workspace's enabled built-in tools, MCP servers and skills (except dispatch itself) and always uses AI approval for tool calls. You may choose the child's provider, model, reasoning_effort, max_output_tokens and temperature, and attach skills whose prompt and script are prepended to the task. `op=list` reports this session's runs; `op=models` lists the models available for sub-agent spawn; `op=result` fetches a run's status and final report; `op=steer` queues a message for a running child (delivered at the next turn boundary); `op=abort` cancels one immediately."
     }
     fn prompt_snippet(&self) -> &'static str {
-        "子agent：spawn 派发（task、skills?、wait?、provider/model/reasoning_effort 等，同轮多个并发；继承工作区内置工具/MCP/技能，工具调用只走 AI 审批）、list 列出、result 取报告、steer 引导、abort 中止、models 获取可用模型"
+        "子agent：spawn 派发（task、skills?、wait?、provider/model/reasoning_effort/max_output_tokens/temperature，同轮多个并发；继承工作区内置工具/MCP/技能，工具调用只走 AI 审批）、list 列出、result 取报告、steer 引导、abort 中止、models 获取可用模型"
     }
     fn parameters(&self) -> serde_json::Value {
         schema::<AgentArgs>()
@@ -99,8 +99,6 @@ impl Tool for AgentTool {
                     reasoning_effort,
                     max_output_tokens,
                     temperature,
-                    max_tokens,
-                    max_wall_clock_ms,
                 } => {
                     if task.trim().is_empty() {
                         return ToolResult::err("task must not be empty", 0);
@@ -108,10 +106,6 @@ impl Tool for AgentTool {
                     let task = match attach_skills(ctx, task, skills).await {
                         Ok(t) => t,
                         Err(e) => return ToolResult::err(e, ms(start)),
-                    };
-                    let budget = crate::tools::RoleBudget {
-                        max_tokens,
-                        max_wall_clock_ms,
                     };
                     let spec = crate::tools::SubagentSpec {
                         provider,
@@ -121,13 +115,7 @@ impl Tool for AgentTool {
                         temperature,
                     };
                     match facade
-                        .spawn(
-                            &task,
-                            wait.unwrap_or(false),
-                            ctx.cancel.clone(),
-                            budget,
-                            spec,
-                        )
+                        .spawn(&task, wait.unwrap_or(false), ctx.cancel.clone(), spec)
                         .await
                     {
                         Ok(out) => ToolResult::ok(out, ms(start)),
@@ -216,7 +204,6 @@ mod tests {
             task: &'a str,
             wait: bool,
             _cancel: CancellationToken,
-            _budget: crate::tools::RoleBudget,
             _spec: crate::tools::SubagentSpec,
         ) -> BoxFuture<'a, Result<String, String>> {
             self.waits.lock().unwrap().push(wait);

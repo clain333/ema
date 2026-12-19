@@ -125,10 +125,6 @@ pub struct RunDeps {
     /// Serializes approval requests so the user is only ever shown one pending
     /// tool approval at a time, even if a future tool runs in a parallel batch.
     pub approval_gate: tokio::sync::Mutex<()>,
-    /// Number of calls currently waiting for a human approval. The wall-clock
-    /// budget is paused while this is non-zero because human approval has no
-    /// timeout.
-    pub human_waiting: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,12 +137,6 @@ pub struct RunOptions {
     pub tools: Option<Vec<String>>,
     pub depth: u32,
     pub images: Vec<crate::model::message::ImagePart>,
-    /// Hard token budget for this run. `None` means the parent/root budget.
-    pub max_tokens: Option<u32>,
-    /// Hard wall-clock budget in milliseconds.
-    pub max_wall_clock_ms: Option<u64>,
-    /// Reason reported when one of the hard budgets above is exhausted.
-    pub limit_reason: RunEndReason,
 }
 
 pub use crate::core::run_util::RunOutcome;
@@ -155,7 +145,7 @@ pub async fn run_agent(
     deps: Arc<RunDeps>,
     session_id: &SessionId,
     project_id: Option<&ProjectId>,
-    mut opts: RunOptions,
+    opts: RunOptions,
 ) -> RunOutcome {
     let mut outcome = RunOutcome {
         run_id: opts.run_id.clone(),
@@ -218,23 +208,15 @@ pub async fn run_agent(
     if let Some(prompt) = opts.role_prompt.as_deref() {
         extras.push(prompt.to_string());
     }
-    let snapshot = match build_snapshot(
-        &deps.store,
-        &deps.cfg,
-        &pid,
-        &cwd,
-        &mcp_services,
-        &extras,
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(e) => {
-            outcome.error = Some(format!("prompt assembly failed: {e}"));
-            finish(&emit, &outcome);
-            return outcome;
-        }
-    };
+    let snapshot =
+        match build_snapshot(&deps.store, &deps.cfg, &pid, &cwd, &mcp_services, &extras).await {
+            Ok(s) => s,
+            Err(e) => {
+                outcome.error = Some(format!("prompt assembly failed: {e}"));
+                finish(&emit, &outcome);
+                return outcome;
+            }
+        };
 
     // Project state rides along with the user's turn, not inside the
     // cacheable system prefix.
@@ -323,53 +305,8 @@ pub async fn run_agent(
             .map(|b| crate::model::message::estimate_tokens(b))
             .sum::<usize>();
 
-    // A wall-clock budget cancels a child token rather than the parent's
-    // token. This keeps UI cancellation (which may be promoted to Done when
-    // the user accepts) distinct from a hard budget exhaustion.
-    let parent_cancel = opts.cancel.clone();
-    let run_cancel = parent_cancel.child_token();
-    opts.cancel = run_cancel.clone();
-    let limit_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // No wall-clock budget unless the caller explicitly asks for one (for
-    // example a sub-agent spawned with max_wall_clock_ms). Main runs and ordinary
-    // roles run until they finish or are cancelled.
-    let watcher = opts.max_wall_clock_ms.map(|ms| {
-        let budget = std::time::Duration::from_millis(ms.max(1));
-        let parent = parent_cancel.clone();
-        let child = run_cancel.clone();
-        let flag = limit_hit.clone();
-        let waiting = deps.human_waiting.clone();
-        tokio::spawn(async move {
-            let mut active = std::time::Duration::ZERO;
-            let mut since = std::time::Instant::now();
-            loop {
-                if parent.is_cancelled() {
-                    return;
-                }
-                if waiting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-                    // Freeze the budget while waiting for a human decision.
-                    since = std::time::Instant::now();
-                    tokio::select! {
-                        _ = parent.cancelled() => return,
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
-                    }
-                    continue;
-                }
-                active += since.elapsed();
-                since = std::time::Instant::now();
-                if active >= budget {
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    child.cancel();
-                    return;
-                }
-                let left = budget - active;
-                tokio::select! {
-                    _ = parent.cancelled() => return,
-                    _ = tokio::time::sleep(left.min(std::time::Duration::from_millis(100))) => {}
-                }
-            }
-        })
-    });
+    // Runs (main and sub-agents) have no wall-clock budget: they run until
+    // they finish or are cancelled.
 
     let mut turn = 0u32;
     loop {
@@ -379,10 +316,7 @@ pub async fn run_agent(
             break;
         }
         outcome.turns = turn;
-        emit(EmaEvent::TurnStart {
-            turn,
-            max_turns: 0,
-        });
+        emit(EmaEvent::TurnStart { turn, max_turns: 0 });
         // Steering is applied only at a turn boundary, never mid-stream.
         let pending: Vec<String> = deps.steers.lock().await.drain(..).collect();
         for text in pending {
@@ -468,7 +402,6 @@ pub async fn run_agent(
                     // The context was replaced; stale pre-compaction usage
                     // must not keep triggering compaction or limit max_tokens.
                     observed_prompt_tokens = 0;
-                    last_prompt_tokens = 0;
                 }
                 None => {
                     // Nothing left to summarize; only stop if the full context
@@ -521,17 +454,24 @@ pub async fn run_agent(
             base_max_tokens
         } else {
             // A reasoning model can spend the whole output budget on hidden
-            // reasoning. Retry with a larger budget (capped by the context
-            // window) instead of ending the run with an empty answer. Keep
-            // the boost for the rest of the run so later turns do not thrash.
-            let boosted = base_max_tokens.saturating_mul(1u32 << max_tokens_boost.min(2));
+            // reasoning. Retry with a larger budget instead of ending the run
+            // with an empty answer. Each continuation doubles the budget up to
+            // `MAX_LENGTH_CONTINUATIONS` (2x / 4x / 8x). Keep the boost for
+            // the rest of the run so later turns do not thrash.
+            //
+            // Do NOT clamp by `context_window - last_prompt_tokens`: a long
+            // prompt close to the window leaves only a small `remaining`, which
+            // would collapse every boost back to that small value and defeat
+            // the doubling exactly when a reasoning model needs it most. The
+            // only cap is the context window itself (and never below base).
+            let boosted = base_max_tokens
+                .saturating_mul(1u32 << max_tokens_boost.min(MAX_LENGTH_CONTINUATIONS));
             let context_window = deps
                 .cfg
                 .model
                 .context_window_for(deps.cfg.model.effective_model())
                 .unwrap_or(deps.cfg.context.window as u32);
-            let remaining = context_window.saturating_sub(last_prompt_tokens);
-            boosted.min(remaining.max(base_max_tokens))
+            boosted.min(context_window.max(base_max_tokens))
         };
         let params = ChatParams {
             base_url: deps.cfg.model.effective_base_url().to_string(),
@@ -539,7 +479,7 @@ pub async fn run_agent(
             model: deps.cfg.model.effective_model().to_string(),
             messages: messages.clone(),
             tools: openai_tools(&tools),
-            max_tokens,
+            max_tokens: Some(max_tokens),
             temperature: deps.cfg.model.effective_temperature(),
             reasoning_effort: deps.cfg.model.effective_reasoning_effort(),
             prompt_cache_key: Some(session.id.as_str().to_string()),
@@ -598,12 +538,6 @@ pub async fn run_agent(
             turn,
             usage: out.usage,
         });
-        let used_tokens = total_usage.total_tokens.max(
-            total_usage
-                .prompt_tokens
-                .saturating_add(total_usage.completion_tokens),
-        );
-        let over_tokens = opts.max_tokens.is_some_and(|max| used_tokens >= max);
         if !out.text.is_empty() {
             final_text = out.text.clone();
         }
@@ -662,27 +596,6 @@ pub async fn run_agent(
         };
         let assistant_id = assistant.id.clone();
         leaf = Some(assistant_id.clone());
-
-        if over_tokens {
-            // Keep the transcript well-formed: every requested tool call gets
-            // an explicit result even though no tool is executed.
-            for (call_id, _, _) in &calls {
-                append_tool_failure(
-                    &deps,
-                    &session.id,
-                    &mut leaf,
-                    call_id.clone(),
-                    "sub-agent token budget exceeded",
-                )
-                .await;
-            }
-            outcome.reason = opts.limit_reason;
-            outcome.error = Some(format!(
-                "run token budget exceeded ({} tokens)",
-                opts.max_tokens.unwrap_or_default()
-            ));
-            break;
-        }
 
         if out.finish_reason.as_deref() == Some("length") {
             if length_retries >= MAX_LENGTH_CONTINUATIONS {
@@ -897,16 +810,18 @@ pub async fn run_agent(
     }
     // A normal completion (`Done`) leaves detached (`wait:false`) sub-agents
     // running in the background: the user asked for them to outlive the turn
-    // that dispatched them. Only cancellation, errors, or budget exhaustion
-    // stop the whole tree. Child tokens are derived from opts.cancel, so an
+    // that dispatched them. Only cancellation or errors stop the whole tree. Child tokens are derived from opts.cancel, so an
     // explicit parent cancellation propagates immediately; cancel_all is the
     // explicit backstop and we wait for terminal rows so `run_end` never
     // precedes a `role_end` in those failure paths.
     if !matches!(outcome.reason, RunEndReason::Done) {
-        opts.cancel.cancel();
+        // Record the cancellation reason on sub-agent rows before cancelling
+        // the parent token: child tokens derive from it and may otherwise
+        // settle before cancel_all records why.
         if let Some(roles) = &deps.roles {
             roles.cancel_all().await;
         }
+        opts.cancel.cancel();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             match deps.store.active_role_runs_under(&session.id).await {
@@ -915,19 +830,6 @@ pub async fn run_agent(
                 Err(_) => break,
             }
         }
-    }
-    if let Some(ms) = opts.max_wall_clock_ms {
-        if limit_hit.load(std::sync::atomic::Ordering::SeqCst)
-            && !matches!(outcome.reason, RunEndReason::Done)
-        {
-            outcome.reason = opts.limit_reason;
-            if outcome.error.is_none() {
-                outcome.error = Some(format!("run wall-clock budget exceeded ({ms} ms)"));
-            }
-        }
-    }
-    if let Some(w) = watcher {
-        w.abort();
     }
     outcome.usage = total_usage;
     outcome.text = final_text;
@@ -978,5 +880,180 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn sse_body(delta: serde_json::Value, finish: Option<&str>, prompt_tokens: u32) -> String {
+        let chunk = serde_json::json!({
+            "id": "c", "object": "chat.completion.chunk", "created": 1,
+            "model": "mock",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+        });
+        let usage = serde_json::json!({
+            "id": "c", "object": "chat.completion.chunk", "created": 1,
+            "model": "mock", "choices": [],
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 5, "total_tokens": prompt_tokens + 5}
+        });
+        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+    }
+
+    async fn length_test_deps(
+        server: &wiremock::MockServer,
+        cfg: &Config,
+    ) -> (Arc<RunDeps>, SessionId, ProjectId, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.ensure_project(dir.path()).await.unwrap();
+        let session = store
+            .create_session(
+                crate::model::session::SessionKind::Root,
+                Some(&project.id),
+                None,
+                dir.path().to_str().unwrap(),
+                Some("length-test"),
+            )
+            .await
+            .unwrap();
+        let mut cfg = cfg.clone();
+        cfg.model.base_url = format!("{}/v1", server.uri());
+        cfg.model.api_key = "sk-test".into();
+        cfg.model.model = "mock".into();
+        cfg.policy.mode = crate::model::config::PolicyMode::Unrestricted;
+        cfg.tools.enabled = Vec::new();
+        let deps = Arc::new(RunDeps {
+            store,
+            registry: Arc::new(Registry::builtin()),
+            http: reqwest::Client::new(),
+            cfg,
+            proxy_env: BTreeMap::new(),
+            events: Arc::new(|_| {}),
+            approver: Arc::new(DenyAll),
+            roles: None,
+            mcp: None,
+            steers: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            approval_gate: tokio::sync::Mutex::new(()),
+        });
+        (deps, session.id.clone(), project.id.clone(), dir)
+    }
+
+    fn length_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.context.window = 128_000;
+        cfg.model.max_output_tokens = 8192;
+        cfg
+    }
+
+    struct RecordMaxTokens {
+        seen: Arc<Mutex<Vec<u32>>>,
+        responses: Vec<String>,
+    }
+
+    impl wiremock::Respond for RecordMaxTokens {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let max_tokens = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let idx = {
+                let mut guard = self.seen.lock().unwrap();
+                let idx = guard.len();
+                guard.push(max_tokens);
+                idx
+            };
+            let body = self
+                .responses
+                .get(idx)
+                .or_else(|| self.responses.last())
+                .cloned()
+                .unwrap_or_default();
+            wiremock::ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        }
+    }
+
+    #[tokio::test]
+    async fn length_continuations_double_max_tokens_up_to_error() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer};
+
+        let server = MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let length_body = sse_body(
+            serde_json::json!({"role": "assistant", "content": "", "reasoning_content": "thinking"}),
+            Some("length"),
+            117_000,
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(RecordMaxTokens {
+                seen: seen.clone(),
+                responses: vec![length_body],
+            })
+            .mount(&server)
+            .await;
+
+        let (deps, session_id, project_id, _dir) = length_test_deps(&server, &length_cfg()).await;
+        let mut opts = RunOptions::new();
+        opts.run_id = RunId::new();
+        opts.user_text = Some("hi".into());
+        opts.cancel = CancellationToken::new();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_agent(deps, &session_id, Some(&project_id), opts),
+        )
+        .await
+        .expect("run must finish");
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded, vec![8192, 16384, 32768, 65536]);
+        assert_eq!(out.reason, RunEndReason::Error);
+        assert!(
+            out.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("max token limit"),
+            "unexpected error: {:?}",
+            out.error
+        );
+    }
+
+    #[tokio::test]
+    async fn length_continuation_doubles_then_completes() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer};
+
+        let server = MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let length_body = sse_body(
+            serde_json::json!({"role": "assistant", "content": "", "reasoning_content": "thinking"}),
+            Some("length"),
+            117_000,
+        );
+        let done_body = sse_body(
+            serde_json::json!({"role": "assistant", "content": "done"}),
+            Some("stop"),
+            117_000,
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(RecordMaxTokens {
+                seen: seen.clone(),
+                responses: vec![length_body, done_body],
+            })
+            .mount(&server)
+            .await;
+
+        let (deps, session_id, project_id, _dir) = length_test_deps(&server, &length_cfg()).await;
+        let mut opts = RunOptions::new();
+        opts.run_id = RunId::new();
+        opts.user_text = Some("hi".into());
+        opts.cancel = CancellationToken::new();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_agent(deps, &session_id, Some(&project_id), opts),
+        )
+        .await
+        .expect("run must finish");
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded, vec![8192, 16384]);
+        assert_eq!(out.reason, RunEndReason::Done);
+        assert!(out.text.contains("done"), "unexpected text: {:?}", out.text);
     }
 }

@@ -9,7 +9,7 @@ use crate::model::event::{EmaEvent, RoleStatus};
 use crate::model::ids::{ProjectId, RunId, SessionId};
 use crate::store::role_repo::RoleRun;
 use crate::store::Store;
-use crate::tools::{Registry, RoleBudget, RoleFacade, SubagentSpec};
+use crate::tools::{Registry, RoleFacade, SubagentSpec};
 use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -18,8 +18,61 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-/// Live child runs: steering queue plus a cancellation token.
-pub type ActiveMap = Arc<Mutex<HashMap<String, (Arc<Mutex<Vec<String>>>, CancellationToken)>>>;
+/// Cancellation reasons written to aborted `role_runs` rows.
+pub const ABORT_REASON_MAIN_AGENT: &str = "aborted by main agent";
+pub const ABORT_REASON_PARENT: &str = "canceled by parent run";
+pub const ABORT_REASON_BEFORE_START: &str = "canceled before start";
+
+/// Live child run controls: steering queue, cancellation token, and the first
+/// cancellation reason recorded (so an aborted row can explain why it ended).
+#[derive(Clone)]
+pub struct ActiveRole {
+    pub steers: Arc<Mutex<Vec<String>>>,
+    pub cancel: CancellationToken,
+    pub reason: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl ActiveRole {
+    pub fn new(steers: Arc<Mutex<Vec<String>>>, cancel: CancellationToken) -> Self {
+        Self {
+            steers,
+            cancel,
+            reason: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    pub fn record_reason(&self, reason: &str) {
+        let mut slot = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(reason.to_string());
+        }
+    }
+
+    pub fn cancel_with_reason(&self, reason: &str) {
+        self.record_reason(reason);
+        self.cancel.cancel();
+    }
+
+    pub fn recorded_reason(&self) -> Option<String> {
+        self.reason.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Record `reason` on each listed live run and cancel its token.
+pub async fn cancel_active_roles(active: &ActiveMap, ids: &[String], reason: &str) {
+    let roles: Vec<ActiveRole> = {
+        let guard = active.lock().await;
+        ids.iter()
+            .filter_map(|id| guard.get(id).cloned())
+            .collect()
+    };
+    for role in roles {
+        role.cancel_with_reason(reason);
+    }
+}
+
+/// Live child runs: steering queue, cancellation token and abort reason.
+pub type ActiveMap = Arc<Mutex<HashMap<String, ActiveRole>>>;
 
 pub struct RoleManager {
     pub store: Store,
@@ -96,7 +149,6 @@ impl RoleManager {
             mcp: self.mcp.clone(),
             steers: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             approval_gate: tokio::sync::Mutex::new(()),
-            human_waiting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -105,7 +157,6 @@ impl RoleManager {
         task: &str,
         wait: bool,
         parent_cancel: CancellationToken,
-        budget: RoleBudget,
         spec: SubagentSpec,
     ) -> Result<RoleSpawnResult, String> {
         // Depth is capped at 1: only the main agent (depth 0) may dispatch.
@@ -155,10 +206,12 @@ impl RoleManager {
         // stopping the parent (opts.cancel) immediately cancels every child
         // token, including detached runs that are still executing.
         let cancel = parent_cancel.child_token();
-        self.active.lock().await.insert(
-            run.id.as_str().to_string(),
-            (deps.steers.clone(), cancel.clone()),
-        );
+        let role = ActiveRole::new(deps.steers.clone(), cancel.clone());
+        let reason_slot = role.reason.clone();
+        self.active
+            .lock()
+            .await
+            .insert(run.id.as_str().to_string(), role.clone());
         let active = self.active.clone();
         let store = self.store.clone();
         let events = self.events.clone();
@@ -172,14 +225,6 @@ impl RoleManager {
         opts.role_prompt = Some(prompt);
         opts.depth = self.depth + 1;
         opts.cancel = cancel.clone();
-        let max_tokens = budget.max_tokens.filter(|v| *v > 0);
-        let max_wall_clock_ms = budget.max_wall_clock_ms.filter(|v| *v > 0);
-        if max_tokens.is_some() || max_wall_clock_ms.is_some() {
-            opts.limit_reason = crate::model::event::RunEndReason::BudgetExceeded;
-        }
-        opts.max_tokens = max_tokens;
-        opts.max_wall_clock_ms = max_wall_clock_ms;
-
         // Emit the start before queueing so a run aborted while queued still
         // has a matching start/end pair.
         events(EmaEvent::RoleStart {
@@ -192,7 +237,13 @@ impl RoleManager {
         let child_cancel = cancel.clone();
         let task_fut = async move {
             if child_cancel.is_cancelled() {
-                let error = Some("canceled before start".to_string());
+                let error = Some(
+                    reason_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                        .unwrap_or_else(|| ABORT_REASON_BEFORE_START.to_string()),
+                );
                 let _ = store
                     .update_role_run(&run_id, RoleStatus::Aborted, 0, 0, error.as_deref(), None)
                     .await;
@@ -224,6 +275,13 @@ impl RoleManager {
                 | crate::model::event::RunEndReason::TimeLimit => RoleStatus::Failed,
             };
             let error = out.error.clone().or_else(|| match out.reason {
+                crate::model::event::RunEndReason::Canceled => Some(
+                    reason_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                        .unwrap_or_else(|| ABORT_REASON_PARENT.to_string()),
+                ),
                 crate::model::event::RunEndReason::TurnLimit => {
                     Some("sub-agent turn limit reached".to_string())
                 }
@@ -263,7 +321,7 @@ impl RoleManager {
         if parent_cancel.is_cancelled() {
             // The parent already gave up before the child got a slot.
             // Still run the task once so it writes a terminal row.
-            cancel.cancel();
+            role.cancel_with_reason(ABORT_REASON_PARENT);
             tokio::spawn(task_fut);
             return Err("canceled".into());
         }
@@ -452,11 +510,10 @@ impl RoleFacade for RoleManager {
         task: &'a str,
         wait: bool,
         parent_cancel: CancellationToken,
-        budget: RoleBudget,
         spec: SubagentSpec,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            self.spawn_inner(task, wait, parent_cancel, budget, spec)
+            self.spawn_inner(task, wait, parent_cancel, spec)
                 .await
                 .map(|result| result.message)
         })
@@ -507,7 +564,7 @@ impl RoleFacade for RoleManager {
             if run.status.is_terminal() {
                 return Err(format!("sub-agent {run_id} already ended"));
             }
-            let queue = self.active.lock().await.get(run_id).map(|(q, _)| q.clone());
+            let queue = self.active.lock().await.get(run_id).map(|r| r.steers.clone());
             match queue {
                 Some(q) => {
                     q.lock().await.push(message.to_string());
@@ -532,10 +589,10 @@ impl RoleFacade for RoleManager {
             if run.status.is_terminal() {
                 return Ok(());
             }
-            let cancel = self.active.lock().await.get(run_id).map(|(_, c)| c.clone());
-            match cancel {
-                Some(c) => {
-                    c.cancel();
+            let role = self.active.lock().await.get(run_id).cloned();
+            match role {
+                Some(role) => {
+                    role.cancel_with_reason(ABORT_REASON_MAIN_AGENT);
                     Ok(())
                 }
                 None => Err(format!("sub-agent {run_id} is not running in this process")),
@@ -564,16 +621,7 @@ impl RoleFacade for RoleManager {
             if under.is_empty() {
                 return;
             }
-            let tokens: Vec<_> = {
-                let active = self.active.lock().await;
-                under
-                    .iter()
-                    .filter_map(|id| active.get(id).map(|(_, token)| token.clone()))
-                    .collect()
-            };
-            for token in tokens {
-                token.cancel();
-            }
+            cancel_active_roles(&self.active, &under, ABORT_REASON_PARENT).await;
         })
     }
 }
@@ -809,7 +857,6 @@ mod tests {
                     "run a long bash command",
                     true,
                     spawn_cancel,
-                    RoleBudget::default(),
                     SubagentSpec::default(),
                 )
                 .await
@@ -852,6 +899,7 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert!(runs[0].status.is_terminal(), "child row must be terminal");
         assert_eq!(runs[0].status, RoleStatus::Aborted);
+        assert_eq!(runs[0].error.as_deref(), Some(ABORT_REASON_PARENT));
     }
 
     #[cfg(unix)]
@@ -923,7 +971,6 @@ mod tests {
                 "run a detached long bash command",
                 false,
                 parent_cancel.clone(),
-                RoleBudget::default(),
                 SubagentSpec::default(),
             )
             .await
@@ -960,6 +1007,7 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert!(runs[0].status.is_terminal(), "child row must be terminal");
         assert_eq!(runs[0].status, RoleStatus::Aborted);
+        assert_eq!(runs[0].error.as_deref(), Some(ABORT_REASON_PARENT));
     }
     #[cfg(unix)]
     #[tokio::test]
@@ -1099,7 +1147,6 @@ mod tests {
             mcp: None,
             steers: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             approval_gate: tokio::sync::Mutex::new(()),
-            human_waiting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
         let mut opts = RunOptions::new();
         opts.run_id = RunId::new();
@@ -1158,6 +1205,100 @@ mod tests {
         let runs = store.list_role_runs(&parent.id).await.unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].status, RoleStatus::Aborted);
+        assert_eq!(runs[0].error.as_deref(), Some(ABORT_REASON_MAIN_AGENT));
+    }
+
+    #[tokio::test]
+    async fn cancel_active_roles_records_reason_and_cancels_token() {
+        let active: ActiveMap = Arc::new(Mutex::new(HashMap::new()));
+        let token = CancellationToken::new();
+        let steers = Arc::new(Mutex::new(Vec::new()));
+        active.lock().await.insert(
+            "run_a".into(),
+            ActiveRole::new(steers.clone(), token.clone()),
+        );
+        cancel_active_roles(&active, &["run_a".to_string(), "missing".to_string()], ABORT_REASON_PARENT)
+            .await;
+        assert!(token.is_cancelled());
+        let role = active.lock().await.get("run_a").cloned().unwrap();
+        assert_eq!(role.recorded_reason().as_deref(), Some(ABORT_REASON_PARENT));
+
+        // First reason wins: a later cancel does not overwrite the cause.
+        let token2 = CancellationToken::new();
+        let role2 = ActiveRole::new(Arc::new(Mutex::new(Vec::new())), token2.clone());
+        active.lock().await.insert("run_b".into(), role2.clone());
+        cancel_active_roles(&active, &["run_b".to_string()], ABORT_REASON_PARENT).await;
+        cancel_active_roles(&active, &["run_b".to_string()], ABORT_REASON_MAIN_AGENT).await;
+        assert_eq!(role2.recorded_reason().as_deref(), Some(ABORT_REASON_PARENT));
+    }
+
+    #[tokio::test]
+    async fn pre_start_cancel_records_parent_reason() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("", "text/event-stream"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.ensure_project(dir.path()).await.unwrap();
+        let parent = store
+            .create_session(
+                SessionKind::Root,
+                Some(&project.id),
+                None,
+                dir.path().to_str().unwrap(),
+                Some("parent"),
+            )
+            .await
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.model.base_url = format!("{}/v1", server.uri());
+        cfg.model.api_key = "sk-test".into();
+        cfg.model.model = "mock".into();
+        let manager = Arc::new(RoleManager {
+            store: store.clone(),
+            registry: Arc::new(Registry::builtin()),
+            http: reqwest::Client::new(),
+            cfg,
+            proxy_env: BTreeMap::new(),
+            events: Arc::new(|_| {}),
+            events_for: Arc::new(|_, _| {}),
+            parent_session: parent.id.clone(),
+            project_id: project.id.clone(),
+            cwd: dir.path().to_path_buf(),
+            depth: 0,
+            mcp: None,
+            active: Arc::new(Mutex::new(HashMap::new())),
+        });
+        let parent_cancel = CancellationToken::new();
+        parent_cancel.cancel();
+        let res = manager
+            .spawn(
+                "never starts",
+                true,
+                parent_cancel,
+                SubagentSpec::default(),
+            )
+            .await;
+        assert!(res.is_err());
+        let mut settled = false;
+        for _ in 0..200 {
+            let runs = store.list_role_runs(&parent.id).await.unwrap();
+            if runs.first().is_some_and(|r| r.status.is_terminal()) {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(settled, "canceled-before-start child must write a terminal row");
+        let runs = store.list_role_runs(&parent.id).await.unwrap();
+        assert_eq!(runs[0].status, RoleStatus::Aborted);
+        assert_eq!(runs[0].error.as_deref(), Some(ABORT_REASON_PARENT));
     }
 
 }

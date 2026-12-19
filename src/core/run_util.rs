@@ -159,9 +159,6 @@ impl RunOptions {
             tools: None,
             depth: 0,
             images: Vec::new(),
-            max_tokens: None,
-            max_wall_clock_ms: None,
-            limit_reason: RunEndReason::TimeLimit,
         }
     }
 }

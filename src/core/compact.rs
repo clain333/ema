@@ -16,7 +16,29 @@ use crate::store::projection::project_slice;
 use crate::store::Store;
 use tokio_util::sync::CancellationToken;
 
-pub const SUMMARY_PROMPT: &str = r#"你是一名上下文压缩助手。请阅读下面的对话记录，将其压缩为一份供后续 AI 继续工作的结构化摘要。
+pub const SUMMARY_PROMPT: &str = r#"你是 EMA 上下文压缩助手。将「已有摘要（如有）」与「新增对话/工具记录」合并为最新增量状态快照。严禁输出前言、解释或代码块围栏。
+核心规则：
+- 严禁把读过的文件内容和命令结果压成“已查看某文件”等空话；必须保留防重读的事实锚点。
+- 若含旧摘要：被推翻决策直接覆盖，已解决报错删除；未见返回结果的动作禁写入“进度”。
+- 不重复 `AGENTS.md` 已有的静态约定、目录结构或命令，相关内容写“见 AGENTS.md”。
+# 目标
+- 当前任务目标、最新用户请求与硬约束。
+# 进度
+- 已完成动作、修改路径、关键命令与退出状态/核心输出。
+# 事实锚点
+- 已核对的文件路径、关键符号/函数/接口、行号范围、配置项与检索结论（短句，禁贴长源码）；无则写“无”。
+# 注意事项
+- 报错原文片段、风险、限制、未决阻塞、已排除的无效尝试（注明原因）；无则写“无”。
+# 子agent
+- 仅留未完成/未取回结果的子agent（任务名、占用文件/模块边界、状态）；已验收合并的仅留 1 行结论（含关键路径/行号）并丢弃过程日志；结论冲突写入“注意事项”；无则写“无”。
+# 下一步
+- 按优先级列可执行步骤（附最小必要读取目标，禁全量重读）。
+要求：简洁中文条目；禁时间戳、轮次编号、随机 ID 或工具调用 ID；无内容保留标题写“无”。"#;
+
+/// Previous built-in summary prompt, still stored in existing databases. The
+/// v67 migration deletes rows that still equal this exact text so they fall
+/// back to the new built-in default.
+pub(crate) const PREVIOUS_SUMMARY_PROMPT: &str = r#"你是一名上下文压缩助手。请阅读下面的对话记录，将其压缩为一份供后续 AI 继续工作的结构化摘要。
 
 严格按以下 Markdown 格式输出，不要输出任何前言、解释或代码块围栏：
 
@@ -437,9 +459,22 @@ mod tests {
     #[test]
     fn summary_prompt_has_required_sections() {
         assert!(SUMMARY_PROMPT.contains("AGENTS.md"));
-        for heading in ["# 目标", "# 进度", "# 注意事项", "# 子agent", "# 下一步"] {
+        for heading in [
+            "# 目标",
+            "# 进度",
+            "# 事实锚点",
+            "# 注意事项",
+            "# 子agent",
+            "# 下一步",
+        ] {
             assert!(SUMMARY_PROMPT.contains(heading), "missing {heading}");
         }
+        assert!(SUMMARY_PROMPT.contains("增量状态快照"));
+        assert!(SUMMARY_PROMPT.contains("严禁把读过的文件内容和命令结果压成"));
+        assert!(SUMMARY_PROMPT.contains("禁贴长源码"));
+        assert!(SUMMARY_PROMPT.contains("已排除的无效尝试"));
+        assert!(SUMMARY_PROMPT.contains("禁全量重读"));
+        assert!(!SUMMARY_PROMPT.contains("严格按以下 Markdown 格式输出"));
     }
 
     #[test]

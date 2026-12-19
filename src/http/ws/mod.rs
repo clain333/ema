@@ -325,14 +325,19 @@ async fn handle_op(state: &Arc<AppState>, conn: &mut Conn, op: ClientOp) -> Resu
                 .unwrap_or_default();
             let hub_status = state.hub.status(&sid).await;
             let draft = session.draft();
+            let queued = session.queued_after_run();
+            let steers = state.steer_queue(&sid).await;
+            let running = hub_status.running || state.run_running(&sid).await.is_some();
             let snapshot = json!({
                 "type":"snapshot",
                 "session_id": session_id,
                 "last_seq": last_seq,
                 "draft": draft,
+                "steers": steers,
+                "queued_after_run": queued,
                 "session": session,
                 "status": {
-                    "status": if hub_status.running { RunStatus::Running } else { RunStatus::Idle },
+                    "status": if running { RunStatus::Running } else { RunStatus::Idle },
                 },
                 "loop": LoopState {
                     run_id: hub_status.run_id.map(crate::model::ids::RunId::from_db),

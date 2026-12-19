@@ -46,12 +46,6 @@ pub enum AgentArgs {
         /// Sampling temperature for this child's model calls.
         #[serde(default)]
         temperature: Option<f32>,
-        /// Optional token budget for this child run. `0` disables the limit.
-        #[serde(default)]
-        max_tokens: Option<u32>,
-        /// Optional wall-clock budget for this child run in milliseconds. `0` disables it.
-        #[serde(default)]
-        max_wall_clock_ms: Option<u64>,
     },
     /// List the sub-agent runs dispatched from this session.
     List {},

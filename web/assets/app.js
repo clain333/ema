@@ -9,6 +9,7 @@
     { key: 'models', href: '#/models', label: '模型', icon: 'model' },
     { key: 'skills', href: '#/skills', label: '技能', icon: 'skill' },
     { key: 'mcp', href: '#/mcp', label: 'MCP', icon: 'mcp' },
+    { key: 'schedules', href: '#/schedules', label: '定时', icon: 'clock' },
     { key: 'proxies', href: '#/proxies', label: '代理', icon: 'globe' },
     { key: 'settings', href: '#/settings', label: '设置', icon: 'settings' },
   ];
@@ -19,6 +20,7 @@
     models: { title: '模型', sub: '提供方、密钥与模型参数' },
     skills: { title: '技能', sub: '可复用的提示词与脚本' },
     mcp: { title: 'MCP', sub: '外部工具服务与工具权限' },
+    schedules: { title: '定时', sub: '定时触发与命令事件' },
     proxies: { title: '代理', sub: '出站网络代理' },
     settings: { title: '设置', sub: '实例、模型、工具与安全' },
   };
@@ -63,7 +65,7 @@
     if (parts[0] === 'workspace' && parts[1]) {
       return { name: 'workspace', id: decodeURIComponent(parts[1]), query };
     }
-    const known = ['prompts', 'models', 'skills', 'mcp', 'proxies', 'settings'];
+    const known = ['prompts', 'models', 'skills', 'mcp', 'schedules', 'proxies', 'settings'];
     if (parts.length && known.includes(parts[0])) {
       return { name: parts[0], id: null, query };
     }
@@ -174,6 +176,7 @@
                 <option value="all">全部</option>
                 <option value="pinned">置顶</option>
                 <option value="archived">已归档</option>
+                <option value="running">运行中</option>
               </select>
             </div>
             <div class="session-list" id="session-list"></div>
@@ -222,6 +225,10 @@
     });
     $('#shell').addEventListener('click', (e) => {
       if (e.target.closest('[data-close-sidebar]')) setSidebarOpen(false);
+      // Page views (#view-body) bind their own [data-new-session] handlers, so
+      // only react to shell-level triggers here; otherwise one click would open
+      // two stacked dialogs and closing the top one leaves the other behind.
+      if (e.target.closest('#view-body')) return;
       if (e.target.closest('[data-new-session]')) {
         setSidebarOpen(false);
         if (E.pages && E.pages.openNewSession) E.pages.openNewSession({});
@@ -280,21 +287,22 @@
     const host = $('#session-list');
     if (!host) return;
     const filter = app.sideFilter;
-    let list = app.sessions.slice();
+    const isSessRunning = (s) => app.running.has(s.id) || E.app.isRunning(s.id);
+    let list = app.sessions.filter((s) => s.kind !== 'role');
     if (filter === 'archived') list = list.filter((s) => s.archived);
     else if (filter === 'pinned') list = list.filter((s) => s.pinned && !s.archived);
+    else if (filter === 'running') list = list.filter((s) => !s.archived && isSessRunning(s));
     else list = list.filter((s) => !s.archived);
     const byTime = (a, b) => (E.parseTime(b.updated_at || b.created_at) || 0) - (E.parseTime(a.updated_at || a.created_at) || 0);
     const pinned = list.filter((s) => s.pinned).sort(byTime);
     const rest = list.filter((s) => !s.pinned).sort(byTime);
     const activeId = app.route.name === 'chat' ? app.route.id : null;
     const row = (s) => {
-      const running = app.running.has(s.id) || E.app.isRunning(s.id);
+      const running = isSessRunning(s);
       const t = E.parseTime(s.updated_at || s.created_at);
       const meta = [];
       if (running) meta.push('运行中');
       if (s.archived) meta.push('已归档');
-      if (s.kind === 'role') meta.push('子代理');
       if (t) meta.push(E.fmtRelative(t));
       if (s.message_count != null && !s.archived) meta.push(`${s.message_count} 条`);
       return `<a class="session-item ${s.id === activeId ? 'is-active' : ''}" href="#/chat/${encodeURIComponent(s.id)}" title="${esc(sessionTitle(s))}">
@@ -308,7 +316,7 @@
     };
     let html = '';
     if (!list.length) {
-      html = `<div class="session-empty">${filter === 'archived' ? '没有已归档的会话。' : filter === 'pinned' ? '还没有置顶的会话。在会话菜单里可以置顶常用会话。' : '还没有会话。点上面的「新建会话」，指定一个工作目录就可以开始。'}</div>`;
+      html = `<div class="session-empty">${filter === 'archived' ? '没有已归档的会话。' : filter === 'pinned' ? '还没有置顶的会话。在会话菜单里可以置顶常用会话。' : filter === 'running' ? '还没有运行中的会话。' : '还没有会话。点上面的「新建会话」，指定一个工作目录就可以开始。'}</div>`;
     } else if (filter === 'all') {
       if (pinned.length) html += `<div class="session-group-label">${icon('pin', 12)} 置顶</div>` + pinned.map(row).join('');
       if (rest.length) html += `${pinned.length ? `<div class="session-group-label">最近</div>` : ''}` + rest.map(row).join('');
@@ -382,18 +390,23 @@
     view.appendChild(mountEl);
     const titles = {
       home: '工作区', workspace: '工作区', prompts: '提示词', models: '模型', skills: '技能',
-      mcp: 'MCP', proxies: '代理', settings: '设置',
+      mcp: 'MCP', schedules: '定时', proxies: '代理', settings: '设置',
     };
     if (route.name === 'chat') {
-      document.title = '会话 · EMA';
+      setTitle('会话 · EMA');
       mountEl.remove();
+      const target = app.sessions.find((s) => s.id === route.id);
+      if (target && target.kind === 'role' && target.parent_session_id) {
+        navigate('#/chat/' + encodeURIComponent(target.parent_session_id) + '?role=' + encodeURIComponent(route.id));
+        return;
+      }
       if (E.chat && E.chat.mount) {
-        const cleanup = E.chat.mount(view, topbar, route.id);
+        const cleanup = E.chat.mount(view, topbar, route.id, route.query || {});
         app.cleanup = typeof cleanup === 'function' ? cleanup : null;
       }
       return;
     }
-    document.title = `${titles[route.name] || '工作区'} · EMA`;
+    setTitle(`${titles[route.name] || '工作区'} · EMA`);
     renderPageTopbar(route.name);
     const fn = E.pages && E.pages[route.name];
     if (!fn) {
@@ -416,6 +429,19 @@
       if (b) b.addEventListener('click', () => renderRoute());
     }
   }
+
+  // Keep the unread marker (● …) until the tab is visible again, then restore
+  // the title that matches the current route.
+  function setTitle(title) {
+    app.baseTitle = title;
+    if (!document.hidden) document.title = title;
+  }
+  function markTitle(title) {
+    if (document.hidden) document.title = title;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && app.baseTitle) document.title = app.baseTitle;
+  });
 
   function navigate(hash) {
     if (!hash) hash = '#/';
@@ -469,7 +495,9 @@
       },
       onConfigChanged() {
         refreshSessions();
+        if (E.chat && E.chat.refreshConfig) E.chat.refreshConfig();
       },
+      markTitle,
       onUnauthorized: handleUnauthorized,
       recheckAuth,
       isRunning(id) { return app.running.has(id); },

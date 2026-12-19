@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod cron;
 pub mod event;
 pub mod file;
 pub mod ids;
@@ -11,6 +12,7 @@ pub mod message;
 pub mod project;
 pub mod prompt;
 pub mod proxy;
+pub mod schedule;
 pub mod session;
 pub mod skill;
 pub mod time;

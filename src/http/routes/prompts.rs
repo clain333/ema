@@ -5,8 +5,8 @@ use crate::http::error::ApiError;
 use crate::http::AppState;
 use crate::model::ids::{ProjectId, SegmentId, SessionId};
 use crate::model::prompt::{
-    is_locked_title, prompt_variables, PatchPromptSegment, PromptPreview, PromptReorder,
-    PromptScope, PromptSegment, PromptSegmentInput,
+    prompt_variables, PatchPromptSegment, PromptPreview, PromptReorder, PromptScope,
+    PromptSegment, PromptSegmentInput,
 };
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, patch, post};
@@ -84,15 +84,7 @@ fn check_variables(content: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `tools` and `cwd` are injected by the runtime; a custom segment with the
-/// same title would shadow them (project overrides global by title).
 fn check_title(title: &str) -> Result<(), ApiError> {
-    if is_locked_title(title) {
-        return Err(ApiError::bad(
-            "EMA_PROMPT_LOCKED",
-            format!("`{title}` is injected automatically and cannot be used as a custom title"),
-        ));
-    }
     if title.trim().is_empty() {
         return Err(ApiError::bad("EMA_PROMPT_TITLE", "title is required"));
     }
@@ -156,27 +148,6 @@ async fn create(
     Ok(Json(seg))
 }
 
-/// The tool list and the working directory are injected on every request, so
-/// the editor is not allowed to rewrite, disable or delete them. Returns the
-/// dedicated `EMA_PROMPT_LOCKED` code instead of a generic bad request.
-async fn reject_locked(state: &Arc<AppState>, id: &str, editing: bool) -> Result<(), ApiError> {
-    let seg = state
-        .store
-        .get_segment(&SegmentId::from_db(id.to_string()))
-        .await?;
-    if !seg.locked {
-        return Ok(());
-    }
-    let what = if editing { "edited" } else { "deleted" };
-    Err(ApiError::bad(
-        "EMA_PROMPT_LOCKED",
-        format!(
-            "the built-in segment `{}` is injected automatically and cannot be {what}",
-            seg.title
-        ),
-    ))
-}
-
 async fn patch_segment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -184,10 +155,6 @@ async fn patch_segment(
 ) -> Result<Json<PromptSegment>, ApiError> {
     if let Some(content) = body.content.as_deref() {
         check_variables(content)?;
-    }
-    let touches_content = body.title.is_some() || body.tag.is_some() || body.content.is_some();
-    if touches_content || body.enabled == Some(false) {
-        reject_locked(&state, &id, true).await?;
     }
     if let Some(title) = body.title.as_deref() {
         check_title(title)?;
@@ -222,7 +189,6 @@ async fn remove(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    reject_locked(&state, &id, false).await?;
     state.store.delete_segment(&SegmentId::from_db(id)).await?;
     Ok(Json(json!({"ok": true})))
 }

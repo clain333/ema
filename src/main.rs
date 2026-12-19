@@ -129,6 +129,7 @@ async fn run() -> Result<(), i32> {
         early_approvals: Default::default(),
         steers: Default::default(),
         role_active: Default::default(),
+        schedule_active: Default::default(),
     });
 
     let ip: IpAddr = cfg.web.host.parse().map_err(|_| {
@@ -169,6 +170,8 @@ async fn run() -> Result<(), i32> {
             }
         }
     });
+
+    ema::http::scheduler::spawn(state.clone(), cancel.clone());
 
     let router = ema::http::router(state.clone());
     let server = axum::serve(

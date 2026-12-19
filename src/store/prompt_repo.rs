@@ -1,22 +1,17 @@
 //! Prompt segment storage and the built-in defaults.
 
 use crate::model::ids::SegmentId;
-use crate::model::prompt::{
-    is_locked_title, tag_is_valid, PromptSegment, DEFAULT_BUILTIN_TOOLS, DEFAULT_DEFINITION,
-};
+use crate::model::prompt::{tag_is_valid, PromptSegment, DEFAULT_OPENING};
 use crate::store::{bool_int, int_bool, now_ms, Store, StoreError};
 use std::collections::HashSet;
 
-/// The built-in prefix is only what must stay byte-stable: the merged
-/// definition, the built-in tool guide, the tool list and the working
-/// directory. `AGENTS.md` content itself is not here — it is injected as a
-/// `system` message after each user turn (`core::inject`), so editing the
-/// definition does not invalidate the cached prefix.
+/// The built-in prefix is only what must stay byte-stable: the single
+/// opening segment (role, scheduling, built-in tool guide, safety, `AGENTS.md`
+/// conventions and answer rules). `AGENTS.md` content itself is not here — it
+/// is injected as a `system` message after each user turn (`core::inject`), so
+/// editing the opening does not invalidate the cached prefix.
 pub const DEFAULT_SEGMENTS: &[(i64, &str, &str, &str)] = &[
-    (10, "definition", "definition", DEFAULT_DEFINITION),
-    (20, "tools", "tools", "{{tools_list}}"),
-    (30, "builtin_tools", "builtin_tools", DEFAULT_BUILTIN_TOOLS),
-    (50, "cwd", "cwd", "{{cwd}}"),
+    (10, "开场", "definition", DEFAULT_OPENING),
 ];
 
 const LIST_SCOPED: &str = "SELECT id, scope, project_id, position, title, tag, content, \
@@ -33,7 +28,6 @@ fn row_to_segment(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptSegment> {
         scope: row.get(1)?,
         project_id: row.get(2)?,
         position: row.get(3)?,
-        locked: builtin && is_locked_title(&title),
         title,
         tag: row.get(5)?,
         content: row.get(6)?,
@@ -231,14 +225,6 @@ impl Store {
         position: Option<i64>,
         builtin: bool,
     ) -> Result<PromptSegment, StoreError> {
-        if is_locked_title(title) {
-            // A custom segment titled `tools` or `cwd` would shadow the
-            // injected one (project overrides global by title), which is the
-            // same as editing it. Only the seeded rows may use these titles.
-            return Err(StoreError::Invalid(format!(
-                "`{title}` is injected automatically and cannot be used as a custom title"
-            )));
-        }
         let existing = self.list_segments(scope, project_id).await?;
         let pos = position.unwrap_or_else(|| {
             existing
@@ -295,25 +281,6 @@ impl Store {
         position: Option<i64>,
     ) -> Result<PromptSegment, StoreError> {
         let current = self.get_segment(id).await?;
-        if current.locked {
-            // The runtime injects these two segments on every request; letting
-            // a client blank, disable or retag them would silently remove the
-            // tool list or the working directory from the prompt.
-            let touches_content = title.is_some() || tag.is_some() || content.is_some();
-            let disables = enabled == Some(false);
-            if touches_content || disables {
-                return Err(StoreError::Invalid(format!(
-                    "the built-in segment `{}` is injected automatically and cannot be edited",
-                    current.title
-                )));
-            }
-        }
-        if title.as_deref().is_some_and(is_locked_title) && !current.locked {
-            return Err(StoreError::Invalid(
-                "`tools` and `cwd` are injected automatically and cannot be used as custom titles"
-                    .into(),
-            ));
-        }
         let next_title = title.clone().unwrap_or_else(|| current.title.clone());
         let next_tag = tag.clone().unwrap_or_else(|| current.tag.clone());
         let siblings = self
@@ -365,13 +332,7 @@ impl Store {
     }
 
     pub async fn delete_segment(&self, id: &SegmentId) -> Result<(), StoreError> {
-        let current = self.get_segment(id).await?;
-        if current.locked {
-            return Err(StoreError::Invalid(format!(
-                "the built-in segment `{}` is injected automatically and cannot be deleted",
-                current.title
-            )));
-        }
+        self.get_segment(id).await?;
         let id = id.clone();
         self.call_config(move |conn| {
             conn.execute(
@@ -393,33 +354,9 @@ impl Store {
         let pid = project_id.unwrap_or("").to_string();
         self.call_config(move |conn| {
             let tx = conn.transaction()?;
-            // The editor no longer lists the locked segments, so it only sends
-            // the visible ids. Their slots (20 and 50 by default) stay reserved
-            // and the rest is numbered around them.
-            let reserved: Vec<i64> = {
-                let mut stmt = tx.prepare(
-                    "SELECT position, title FROM prompt_segments \
-                     WHERE scope = ?1 AND project_id = ?2 AND builtin = 1",
-                )?;
-                let rows = stmt
-                    .query_map(rusqlite::params![scope.as_str(), pid.as_str()], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                    })?;
-                let mut out = Vec::new();
-                for row in rows {
-                    let (position, title) = row?;
-                    if is_locked_title(&title) {
-                        out.push(position);
-                    }
-                }
-                out
-            };
             let mut slot = 0i64;
             for id in ids.iter() {
                 slot += 10;
-                while reserved.contains(&slot) {
-                    slot += 10;
-                }
                 tx.execute(
                     "UPDATE prompt_segments SET position = ?3, updated_at = ?4 \
                      WHERE id = ?1 AND scope = ?2 AND project_id = ?5",
@@ -483,7 +420,7 @@ mod tests {
         assert_eq!(segs.len(), DEFAULT_SEGMENTS.len());
         assert_eq!(
             segs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
-            vec!["definition", "tools", "builtin_tools", "cwd"]
+            vec!["开场"]
         );
         for (seg, (pos, title, tag, content)) in segs.iter().zip(DEFAULT_SEGMENTS) {
             assert_eq!(seg.position, *pos);
@@ -498,20 +435,17 @@ mod tests {
     async fn builtin_segments_are_chinese() {
         let store = Store::open_in_memory().await.unwrap();
         let segs = store.list_segments("global", None).await.unwrap();
-        for (title, expected) in [
-            ("definition", DEFAULT_DEFINITION),
-            ("builtin_tools", DEFAULT_BUILTIN_TOOLS),
-        ] {
+        for (title, tag, expected) in [("开场", "definition", DEFAULT_OPENING)] {
             let seg = segs.iter().find(|s| s.title == title).unwrap();
             assert_eq!(seg.content, expected);
-            assert_eq!(seg.tag, title);
+            assert_eq!(seg.tag, tag);
         }
-        let tools = segs.iter().find(|s| s.title == "tools").unwrap();
-        assert_eq!(tools.content, "{{tools_list}}");
+        assert!(segs.iter().all(|s| s.title != "definition"));
+        assert!(segs.iter().all(|s| s.title != "builtin_tools"));
         assert!(segs.iter().all(|s| s.title != "project_context"));
         assert!(segs.iter().all(|s| s.title != "memory"));
-        let cwd = segs.iter().find(|s| s.title == "cwd").unwrap();
-        assert_eq!(cwd.content, "{{cwd}}");
+        assert!(segs.iter().all(|s| s.title != "tools"));
+        assert!(segs.iter().all(|s| s.title != "cwd"));
     }
 
     #[tokio::test]
@@ -521,7 +455,7 @@ mod tests {
             .insert_segment("global", None, "extra", "extra", "hello", None, false)
             .await
             .unwrap();
-        assert_eq!(seg.position, 60);
+        assert_eq!(seg.position, 20);
         assert!(store
             .insert_segment("global", None, "bad", "Bad Tag", "x", None, false)
             .await
@@ -537,53 +471,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn locked_segments_cannot_be_edited_disabled_or_deleted() {
+    async fn builtin_segments_are_ordinary_editable_segments() {
         let store = Store::open_in_memory().await.unwrap();
         let segs = store.list_segments("global", None).await.unwrap();
-        let tools = segs.iter().find(|s| s.title == "tools").unwrap();
-        let role = segs.iter().find(|s| s.title == "definition").unwrap();
-        // The runtime injects the tool list and the cwd on every request; the
-        // default guidance stays editable because it is ordinary prompt text.
-        assert!(tools.locked);
-        assert!(segs.iter().find(|s| s.title == "cwd").unwrap().locked);
-        assert!(!role.locked);
-
-        for content in [Some("rewritten".to_string()), None] {
-            let enabled = if content.is_some() { None } else { Some(false) };
-            let err = store
-                .patch_segment(&tools.id, None, None, content, enabled, None)
-                .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("injected automatically"),
-                "unexpected error: {err}"
-            );
-        }
-        assert!(store
-            .patch_segment(&tools.id, Some("tools2".into()), None, None, None, None)
+        let role = segs.iter().find(|s| s.title == "开场").unwrap();
+        let patched = store
+            .patch_segment(&role.id, None, None, Some("new definition".into()), Some(false), None)
             .await
-            .is_err());
-        let err = store.delete_segment(&tools.id).await.unwrap_err();
-        assert!(err.to_string().contains("cannot be deleted"));
-
-        // Ordering is still adjustable, and a normal segment is untouched.
+            .unwrap();
+        assert!(!patched.enabled);
+        assert_eq!(patched.content, "new definition");
         let moved = store
-            .patch_segment(&tools.id, None, None, None, None, Some(35))
+            .patch_segment(&role.id, None, None, None, None, Some(35))
             .await
             .unwrap();
         assert_eq!(moved.position, 35);
-        store
-            .patch_segment(&role.id, None, None, Some("new subagent".into()), None, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            store.get_segment(&role.id).await.unwrap().content,
-            "new subagent"
-        );
+        store.delete_segment(&role.id).await.unwrap();
+        assert!(store.get_segment(&role.id).await.is_err());
     }
 
     #[tokio::test]
-    async fn reorder_keeps_locked_slots_reserved() {
+    async fn reorder_numbers_visible_segments_in_order() {
         let store = Store::open_in_memory().await.unwrap();
         let a = store
             .insert_segment("global", None, "a", "a", "a", None, false)
@@ -594,9 +502,7 @@ mod tests {
             .await
             .unwrap();
         let segs = store.list_segments("global", None).await.unwrap();
-        let role = segs.iter().find(|s| s.title == "definition").unwrap();
-        // The editor sends only the visible ids; 20 and 50 stay with the
-        // injected segments.
+        let role = segs.iter().find(|s| s.title == "开场").unwrap();
         store
             .reorder_segments(
                 "global",
@@ -607,35 +513,30 @@ mod tests {
             .unwrap();
         let segs = store.list_segments("global", None).await.unwrap();
         let pos = |title: &str| segs.iter().find(|s| s.title == title).unwrap().position;
-        assert_eq!(pos("definition"), 10);
-        assert_eq!(pos("a"), 30);
-        assert_eq!(pos("b"), 40);
-        assert_eq!(pos("tools"), 20);
-        assert_eq!(pos("cwd"), 50);
+        assert_eq!(pos("开场"), 10);
+        assert_eq!(pos("a"), 20);
+        assert_eq!(pos("b"), 30);
     }
 
     #[tokio::test]
-    async fn custom_segments_cannot_shadow_locked_titles() {
+    async fn custom_segments_may_use_former_injected_titles() {
         let store = Store::open_in_memory().await.unwrap();
         for title in ["tools", "cwd"] {
-            let err = store
+            let seg = store
                 .insert_segment("global", None, title, title, "x", None, false)
                 .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("cannot be used as a custom title"),
-                "unexpected error: {err}"
-            );
+                .unwrap();
+            assert_eq!(seg.title, title);
         }
         let extra = store
             .insert_segment("global", None, "extra", "extra", "hello", None, false)
             .await
             .unwrap();
-        let err = store
+        let patched = store
             .patch_segment(&extra.id, Some("tools".into()), None, None, None, None)
             .await
-            .unwrap_err();
-        assert!(err.to_string().contains("cannot be used as custom titles"));
+            .unwrap();
+        assert_eq!(patched.title, "tools");
     }
 
     #[tokio::test]
@@ -656,12 +557,12 @@ mod tests {
         let store = Store::open_in_memory().await.unwrap();
         let global = store.list_segments("global", None).await.unwrap();
         store
-            .insert_segment("project", Some("p1"), "definition", "definition", "custom", None, false)
+            .insert_segment("project", Some("p1"), "开场", "definition", "custom", None, false)
             .await
             .unwrap();
         let assembly = store.assembly_segments(Some("p1")).await.unwrap();
         assert_eq!(assembly.len(), global.len());
-        let roles: Vec<_> = assembly.iter().filter(|s| s.title == "definition").collect();
+        let roles: Vec<_> = assembly.iter().filter(|s| s.title == "开场").collect();
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].scope, "project");
         assert_eq!(roles[0].content, "custom");
@@ -672,12 +573,12 @@ mod tests {
         let store = Store::open_in_memory().await.unwrap();
         let global_count = store.list_segments("global", None).await.unwrap().len();
         store
-            .insert_segment("project", Some("p1"), "definition", "definition", "custom", None, false)
+            .insert_segment("project", Some("p1"), "开场", "definition", "custom", None, false)
             .await
             .unwrap();
         let first = store.inherit_global_segments("p1", false).await.unwrap();
         assert_eq!(first.len(), global_count);
-        let roles: Vec<_> = first.iter().filter(|s| s.title == "definition").collect();
+        let roles: Vec<_> = first.iter().filter(|s| s.title == "开场").collect();
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].content, "custom");
         let second = store.inherit_global_segments("p1", false).await.unwrap();
@@ -690,11 +591,11 @@ mod tests {
         let global = store.list_segments("global", None).await.unwrap();
         let global_role = global
             .iter()
-            .find(|s| s.title == "definition")
+            .find(|s| s.title == "开场")
             .map(|s| s.content.clone())
             .unwrap_or_default();
         store
-            .insert_segment("project", Some("p1"), "definition", "definition", "custom", None, false)
+            .insert_segment("project", Some("p1"), "开场", "definition", "custom", None, false)
             .await
             .unwrap();
         store
@@ -706,7 +607,7 @@ mod tests {
         assert!(rows.iter().all(|s| s.scope == "project"));
         let titles: Vec<_> = rows.iter().map(|s| s.title.as_str()).collect();
         assert!(!titles.contains(&"extra"));
-        let roles: Vec<_> = rows.iter().filter(|s| s.title == "definition").collect();
+        let roles: Vec<_> = rows.iter().filter(|s| s.title == "开场").collect();
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].content, global_role);
         assert!(roles[0].builtin);

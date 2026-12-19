@@ -14,6 +14,7 @@ pub mod projection;
 pub mod prompt_repo;
 pub mod proxy_repo;
 pub mod role_repo;
+pub mod schedule_repo;
 pub mod session;
 pub mod skill_repo;
 pub mod tool_audit_repo;
@@ -549,7 +550,15 @@ mod tests {
             .unwrap();
         assert_eq!(
             main_tables,
-            vec!["llm_calls", "messages", "provenance", "role_runs", "sessions"]
+            vec![
+                "llm_calls",
+                "messages",
+                "provenance",
+                "role_runs",
+                "schedule_runs",
+                "schedules",
+                "sessions",
+            ]
         );
         let config_tables: Vec<String> = store
             .call_config(|conn| {

@@ -114,7 +114,7 @@ pub struct ToolLimits {
 impl Default for ToolLimits {
     fn default() -> Self {
         Self {
-            max_output_bytes: 4_194_304,
+            max_output_bytes: 0,
             read_max_lines: 2000,
             read_max_bytes: 262_144,
             bash_timeout_ms: 600_000,
@@ -122,9 +122,10 @@ impl Default for ToolLimits {
     }
 }
 
-/// Truncate tool output to `max` bytes, appending a marker.
+/// Truncate tool output to `max` bytes, appending a marker. `max == 0` means
+/// unlimited and leaves the output untouched.
 pub fn truncate_output(s: &mut String, max: usize) {
-    if s.len() <= max {
+    if max == 0 || s.len() <= max {
         return;
     }
     let mut cut = max;
@@ -248,6 +249,14 @@ mod tests {
         truncate_output(&mut s, 7);
         assert!(s.contains("[truncated"));
         assert!(s.is_char_boundary(0));
+    }
+
+    #[test]
+    fn zero_limit_means_unlimited() {
+        let original = "x".repeat(10_000);
+        let mut s = original.clone();
+        truncate_output(&mut s, 0);
+        assert_eq!(s, original);
     }
 
     #[test]

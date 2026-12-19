@@ -1,6 +1,7 @@
 //! Policy-gated execution of one tool call, native or MCP.
 
-use crate::core::ai_approval::AiVerdict;
+use crate::core::ai_approval::ReviewOutcome;
+use crate::core::convert::is_keepable_image_data_url;
 use crate::core::run::{RunDeps, RunOptions};
 use crate::core::run_util::{subject_for, tool_effect, truncate_tool_output};
 use crate::model::config::{Config, PolicyMode};
@@ -22,6 +23,13 @@ use tokio_util::sync::CancellationToken;
 /// After a tool's wait budget elapses, tools that own child processes (bash)
 /// get this long to kill them before the future is dropped.
 const TOOL_KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// Maximum time a human approval card waits for an answer before the call is
+/// denied automatically.
+pub(crate) const HUMAN_APPROVAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Fixed user-facing reason recorded when a human approval times out.
+const HUMAN_APPROVAL_TIMEOUT_REASON: &str = "等待用户审批超时，本次调用已拒绝";
 
 pub struct CallEnv<'a> {
     pub deps: &'a RunDeps,
@@ -166,7 +174,8 @@ fn emit_human_decision(
 }
 
 /// Returns `None` when the reviewer hands the call back to the human (or
-/// defers because it failed); a direct denial returns `Some(Err(..))`.
+/// defers because it failed and a human is available); a direct denial returns
+/// `Some(Err(..))`.
 async fn ask_ai(
     env: &CallEnv<'_>,
     call_id: &CallId,
@@ -192,7 +201,7 @@ async fn ask_ai(
     )
     .await;
     match verdict {
-        AiVerdict::Allow => {
+        ReviewOutcome::Allow => {
             note_ai(
                 env,
                 call_id,
@@ -206,7 +215,20 @@ async fn ask_ai(
             .await;
             Some(Ok(()))
         }
-        AiVerdict::Deny(reason) => {
+        ReviewOutcome::Deny(reason) => {
+            if allow_human {
+                let why = format!("AI 审批拒绝：{reason}；已转人工审批，请自行判断是否允许。");
+                (env.deps.events)(EmaEvent::PolicyDecision {
+                    call_id: call_id.clone(),
+                    decision: Decision::Ask,
+                    rule: "ai_approval:deny".to_string(),
+                    name: name.to_string(),
+                    input: args.clone(),
+                    effect: Some(ruling.effect),
+                    reason: why,
+                });
+                return None;
+            }
             note_ai(
                 env,
                 call_id,
@@ -223,7 +245,24 @@ async fn ask_ai(
                 "policy denied this call: {reason} (rule: ai_approval:deny)"
             )))
         }
-        AiVerdict::Ask(reason) => {
+        ReviewOutcome::Timeout(reason) => {
+            note_ai(
+                env,
+                call_id,
+                name,
+                args,
+                ruling.effect,
+                Decision::Deny,
+                "ai_approval:deny",
+                &reason,
+            )
+            .await;
+            tracing::info!(tool = name, reason = %reason, "AI approval timed out; denying the call");
+            Some(Err(format!(
+                "policy denied this call: {reason} (rule: ai_approval:deny)"
+            )))
+        }
+        ReviewOutcome::Fallback(reason) => {
             if !allow_human {
                 let why = format!(
                     "the approval reviewer did not allow this call and cannot hand it to a human: {reason}"
@@ -244,11 +283,11 @@ async fn ask_ai(
                     "policy denied this call: {why} (rule: ai_approval:deny)"
                 )));
             }
-            tracing::info!(tool = name, reason = %reason, "AI approval handed the call back to the user");
+            tracing::info!(tool = name, reason = %reason, "AI approval fell back to the user");
             (env.deps.events)(EmaEvent::PolicyDecision {
                 call_id: call_id.clone(),
                 decision: Decision::Ask,
-                rule: ruling.rule.clone(),
+                rule: "ai_approval:fallback".to_string(),
                 name: name.to_string(),
                 input: args.clone(),
                 effect: Some(ruling.effect),
@@ -259,27 +298,31 @@ async fn ask_ai(
     }
 }
 
-struct HumanWaitGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl HumanWaitGuard {
-    fn new(counter: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self(counter)
-    }
-}
-
-impl Drop for HumanWaitGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 async fn ask_human(
     env: &CallEnv<'_>,
     call_id: &CallId,
     name: &str,
     args: &Value,
     ruling: &Ruling,
+) -> Result<(), String> {
+    ask_human_with_timeout(
+        env,
+        call_id,
+        name,
+        args,
+        ruling,
+        HUMAN_APPROVAL_TIMEOUT,
+    )
+    .await
+}
+
+async fn ask_human_with_timeout(
+    env: &CallEnv<'_>,
+    call_id: &CallId,
+    name: &str,
+    args: &Value,
+    ruling: &Ruling,
+    timeout: Duration,
 ) -> Result<(), String> {
     if !env.deps.approver.can_ask() {
         let detail = "this run cannot ask the user for approval";
@@ -314,11 +357,9 @@ async fn ask_human(
         );
         return Err("approval canceled".into());
     }
-    // Human approval has no timeout: wait until the user answers or the run
-    // is explicitly canceled. Pause the run wall-clock budget while waiting so
-    // a long deliberation does not turn into a failed run.
-    let _waiting = HumanWaitGuard::new(env.deps.human_waiting.clone());
-    let allowed = tokio::select! {
+    // Wait until the user answers, the run is canceled, or the approval
+    // timeout elapses.
+    let outcome = tokio::select! {
         _ = env.opts.cancel.cancelled() => {
             emit_human_decision(
                 env,
@@ -331,7 +372,37 @@ async fn ask_human(
             );
             return Err("approval canceled".into());
         }
-        verdict = env.deps.approver.approve(call_id, name, args, ruling) => verdict,
+        verdict = env.deps.approver.approve(call_id, name, args, ruling) => Some(verdict),
+        _ = tokio::time::sleep(timeout) => None,
+    };
+    let Some(allowed) = outcome else {
+        let _ = env
+            .deps
+            .store
+            .add_provenance(
+                &env.session.id,
+                &env.opts.run_id,
+                Some(env.assistant_id),
+                Some(call_id),
+                Some(name),
+                Decision::Deny,
+                "human:deny",
+                Some(HUMAN_APPROVAL_TIMEOUT_REASON),
+            )
+            .await;
+        emit_human_decision(
+            env,
+            call_id,
+            name,
+            args,
+            ruling,
+            Decision::Deny,
+            HUMAN_APPROVAL_TIMEOUT_REASON,
+        );
+        return Err(format!(
+            "approval timed out for {name} (rule: {})",
+            ruling.rule
+        ));
     };
     // The person's verdict must reach provenance: without it the audit trail
     // stops at "ask" and cannot tell an AI approval from a human click.
@@ -373,8 +444,6 @@ async fn ask_human(
     }
 }
 
-const MAX_IMAGE_DATA_URL_BYTES: usize = 8 * 1024 * 1024;
-
 async fn record(
     env: &CallEnv<'_>,
     parent: Option<&MessageId>,
@@ -384,11 +453,8 @@ async fn record(
     // Every tool result is bounded before it enters the message tree. Native
     // tools already truncate their own output, but MCP and role reports
     // can be arbitrarily large. Image data URLs are the exception: slicing
-    // base64 in the middle breaks the image for both the UI and the model, and
-    // the read tool already caps image files at 4 MiB.
-    let keep_image = crate::core::convert::is_image_data_url(&result.output)
-        && result.output.len() <= MAX_IMAGE_DATA_URL_BYTES;
-    if !keep_image {
+    // base64 in the middle breaks the image for both the UI and the model.
+    if !is_keepable_image_data_url(&result.output) {
         truncate_output(&mut result.output, env.deps.cfg.tools.max_output_bytes);
     }
     // Freeze the model-facing preview at write time so later requests keep a
@@ -644,10 +710,18 @@ pub async fn execute_call_result(
         }
     };
     result.timeout_ms = timeout_ms;
+    // Live subscribers need the same complete image data URL that is stored in
+    // the message history; generic live-event truncation would cut base64 in
+    // half and leave the card showing a truncated text blob instead of a picture.
+    let live_output = if is_keepable_image_data_url(&result.output) {
+        result.output.clone()
+    } else {
+        truncate_tool_output(&result.output)
+    };
     (env.deps.events)(EmaEvent::ToolEnd {
         call_id: call_id.clone(),
         ok: result.ok,
-        output: truncate_tool_output(&result.output),
+        output: live_output,
         duration_ms: result.duration_ms,
     });
     (call_id, result)
@@ -705,4 +779,237 @@ pub async fn execute_call(
 ) -> Option<MessageId> {
     let (call_id, result) = execute_call_result(env, call_id, name, args).await;
     record_result(env, parent, call_id, result).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::run::{Approver, BoxFuture, EventFn};
+    use crate::model::config::Config;
+    use crate::model::session::SessionKind;
+    use crate::store::Store;
+    use crate::tools::Registry;
+    use std::sync::Mutex;
+
+    struct MockApprover {
+        can_ask: bool,
+        answer: bool,
+        delay: Duration,
+    }
+
+    impl Approver for MockApprover {
+        fn can_ask(&self) -> bool {
+            self.can_ask
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _call_id: &'a CallId,
+            _tool: &'a str,
+            _args: &'a Value,
+            _ruling: &'a Ruling,
+        ) -> BoxFuture<'a, bool> {
+            let answer = self.answer;
+            let delay = self.delay;
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                answer
+            })
+        }
+    }
+
+    struct Harness {
+        dir: tempfile::TempDir,
+        store: Store,
+        session: Session,
+        deps: RunDeps,
+        opts: RunOptions,
+        pid: ProjectId,
+        run_files: Arc<RunFiles>,
+        activated: Arc<std::sync::Mutex<Vec<ToolInfo>>>,
+        assistant_id: MessageId,
+        events: Arc<Mutex<Vec<EmaEvent>>>,
+    }
+
+    async fn harness(base_url: &str, approver: Arc<dyn Approver>) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let session = store
+            .create_session(
+                SessionKind::Root,
+                None,
+                None,
+                dir.path().to_str().unwrap(),
+                Some("test"),
+            )
+            .await
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.model.base_url = base_url.to_string();
+        cfg.model.api_key = "sk-test".into();
+        cfg.model.model = "mock".into();
+        let events: Arc<Mutex<Vec<EmaEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let event_fn: EventFn = Arc::new(move |ev| sink.lock().unwrap().push(ev));
+        let deps = RunDeps {
+            store: store.clone(),
+            registry: Arc::new(Registry::builtin()),
+            http: reqwest::Client::new(),
+            cfg,
+            proxy_env: BTreeMap::new(),
+            events: event_fn,
+            approver,
+            roles: None,
+            mcp: None,
+            steers: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            approval_gate: tokio::sync::Mutex::new(()),
+        };
+        Harness {
+            dir,
+            store,
+            session,
+            deps,
+            opts: RunOptions::new(),
+            pid: ProjectId::from_db("p1".into()),
+            run_files: Arc::new(RunFiles::default()),
+            activated: Arc::new(std::sync::Mutex::new(Vec::new())),
+            assistant_id: MessageId::new(),
+            events,
+        }
+    }
+
+    fn ruling() -> Ruling {
+        Ruling {
+            effect: Effect::Write,
+            decision: Decision::Ask,
+            rule: "mode:ai_approval/write".into(),
+            reason: "write needs approval".into(),
+        }
+    }
+
+    fn env_of(h: &Harness) -> CallEnv<'_> {
+        CallEnv {
+            deps: &h.deps,
+            session: &h.session,
+            cwd: h.dir.path(),
+            pid: &h.pid,
+            mode: PolicyMode::AiApproval,
+            opts: &h.opts,
+            run_files: &h.run_files,
+            tools: &[],
+            activated: &h.activated,
+            assistant_id: &h.assistant_id,
+            turn: 0,
+        }
+    }
+
+    async fn mock_review_server(content: &str) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn ai_deny_with_human_available_falls_back_to_human_allow() {
+        let server = mock_review_server(r#"{"decision":"deny","reason":"危险操作"}"#).await;
+        let approver = Arc::new(MockApprover {
+            can_ask: true,
+            answer: true,
+            delay: Duration::ZERO,
+        });
+        let h = harness(&format!("{}/v1", server.uri()), approver).await;
+        let env = env_of(&h);
+        let call_id = CallId::new();
+        let out = ask(&env, &call_id, "write", &serde_json::json!({"path": "a.txt"}), &ruling())
+            .await;
+        assert!(out.is_ok(), "human approval should allow the call: {out:?}");
+        let provenance = h.store.list_provenance(&h.session.id, 20).await.unwrap();
+        let rules: Vec<&str> = provenance.iter().map(|p| p.rule.as_str()).collect();
+        assert_eq!(rules, vec!["human:allow"]);
+        let events = h.events.lock().unwrap();
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EmaEvent::PolicyDecision { decision: Decision::Ask, rule, reason, .. }
+            if rule == "ai_approval:deny" && reason.contains("AI 审批拒绝")
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EmaEvent::PolicyDecision { decision: Decision::Allow, rule, .. }
+            if rule == "human:allow"
+        )));
+    }
+
+    #[tokio::test]
+    async fn ai_deny_without_human_denies_directly() {
+        let server = mock_review_server(r#"{"decision":"deny","reason":"危险操作"}"#).await;
+        let approver = Arc::new(MockApprover {
+            can_ask: false,
+            answer: false,
+            delay: Duration::ZERO,
+        });
+        let h = harness(&format!("{}/v1", server.uri()), approver).await;
+        let env = env_of(&h);
+        let call_id = CallId::new();
+        let out = ask(&env, &call_id, "write", &serde_json::json!({"path": "a.txt"}), &ruling())
+            .await;
+        let err = out.expect_err("no human available must deny");
+        assert!(err.contains("rule: ai_approval:deny"), "{err}");
+        let provenance = h.store.list_provenance(&h.session.id, 20).await.unwrap();
+        assert!(provenance
+            .iter()
+            .any(|p| p.rule == "ai_approval:deny" && p.decision == Decision::Deny));
+        assert!(!provenance.iter().any(|p| p.rule.starts_with("human:")));
+    }
+
+    #[tokio::test]
+    async fn human_approval_timeout_denies_and_records_human_deny() {
+        let approver = Arc::new(MockApprover {
+            can_ask: true,
+            answer: true,
+            delay: Duration::from_secs(5),
+        });
+        let h = harness("http://127.0.0.1:1/v1", approver).await;
+        let env = env_of(&h);
+        let call_id = CallId::new();
+        let started = std::time::Instant::now();
+        let out = ask_human_with_timeout(
+            &env,
+            &call_id,
+            "write",
+            &serde_json::json!({"path": "a.txt"}),
+            &ruling(),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let err = out.expect_err("timeout must deny");
+        assert!(err.contains("approval timed out"), "{err}");
+        let provenance = h.store.list_provenance(&h.session.id, 20).await.unwrap();
+        let entry = provenance
+            .iter()
+            .find(|p| p.rule == "human:deny")
+            .expect("timeout must record human:deny provenance");
+        assert_eq!(entry.decision, Decision::Deny);
+        assert_eq!(
+            entry.detail.as_deref(),
+            Some(HUMAN_APPROVAL_TIMEOUT_REASON)
+        );
+        let events = h.events.lock().unwrap();
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EmaEvent::PolicyDecision { decision: Decision::Deny, rule, reason, .. }
+            if rule == "human:deny" && reason == HUMAN_APPROVAL_TIMEOUT_REASON
+        )));
+    }
 }

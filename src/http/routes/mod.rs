@@ -1,11 +1,13 @@
 pub mod config;
 pub mod files;
 pub mod fs;
+pub mod hooks;
 pub mod mcp;
 pub mod models;
 pub mod projects;
 pub mod prompts;
 pub mod proxies;
+pub mod schedules;
 pub mod sessions;
 pub mod skills;
 pub mod system;

@@ -326,7 +326,9 @@ pub fn has_parent_component(path: &str) -> bool {
 ///
 /// Three modes. All of them run whitelisted commands directly; they differ in
 /// what happens to everything else: `deny` refuses it, `ai_approval` sends it
-/// to the approval model (which may also hand it back to the user), and
+/// to the approval model (which only allows or denies; a denial falls back to
+/// the human approver for the main agent with a 30s timeout that denies, while
+/// sub-agents deny directly; a reviewer timeout is a direct denial), and
 /// `unrestricted` runs it without asking anyone.
 pub fn decide(
     mode: PolicyMode,

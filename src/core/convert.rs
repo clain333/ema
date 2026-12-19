@@ -77,22 +77,45 @@ pub fn with_turn_context(messages: &mut Vec<Value>, blocks: &[String]) {
     }
 }
 
+/// Largest complete image data URL kept intact in tool results and live events.
+pub const MAX_IMAGE_DATA_URL_BYTES: usize = 8 * 1024 * 1024;
+
 /// Borrow the mime and base64 payload of a `data:<mime>;base64,<payload>`
 /// image URL without copying the (potentially multi-megabyte) payload.
+/// Leading/trailing whitespace (for example a trailing newline from a shell
+/// command) is ignored, but the payload itself must be a single base64 string.
 pub fn parse_image_data_url(output: &str) -> Option<(&str, &str)> {
+    let output = output.trim();
     let rest = output.strip_prefix("data:")?;
     let (mime, data) = rest.split_once(";base64,")?;
-    if mime.starts_with("image/") && !data.is_empty() {
-        Some((mime, data))
-    } else {
-        None
+    if !mime.starts_with("image/")
+        || mime.len() <= "image/".len()
+        || !mime
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'+' | b'-'))
+    {
+        return None;
     }
+    if data.is_empty() || !data.bytes().all(is_base64_byte) {
+        return None;
+    }
+    Some((mime, data))
+}
+
+fn is_base64_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')
 }
 
 /// Whether `output` is a complete image data URL. Used to keep image payloads
 /// intact when generic tool-output byte limits are applied.
 pub fn is_image_data_url(output: &str) -> bool {
     parse_image_data_url(output).is_some()
+}
+
+/// Whether `output` is a complete image data URL small enough to keep intact
+/// in stored tool results and live tool events.
+pub fn is_keepable_image_data_url(output: &str) -> bool {
+    is_image_data_url(output) && output.trim().len() <= MAX_IMAGE_DATA_URL_BYTES
 }
 
 /// Pull a `data:<mime>;base64,<payload>` tool output back into an image part.
@@ -199,6 +222,10 @@ mod tests {
             split_data_url("data:image/png;base64,AAA"),
             Some(("image/png".into(), "AAA".into()))
         );
+        assert_eq!(
+            split_data_url("  data:image/png;base64,AAA\n"),
+            Some(("image/png".into(), "AAA".into()))
+        );
         assert_eq!(split_data_url("plain"), None);
         assert_eq!(split_data_url("data:image/png;base64,"), None);
         assert_eq!(split_data_url("data:text/plain;base64,AAA"), None);
@@ -206,9 +233,17 @@ mod tests {
             split_data_url("data:image/jpeg;base64,AA+/=="),
             Some(("image/jpeg".into(), "AA+/==".into()))
         );
+        assert_eq!(
+            split_data_url("[image data: image/png (3 base64 chars)]"),
+            None
+        );
+        assert_eq!(split_data_url("data:image/png;base64,not base64!"), None);
+        assert_eq!(split_data_url("data:image/png;base64,AAA\nBBB"), None);
         assert!(is_image_data_url("data:image/png;base64,AAA"));
+        assert!(is_image_data_url("data:image/png;base64,AAA\n"));
         assert!(!is_image_data_url("data:text/plain;base64,AAA"));
         assert!(!is_image_data_url("plain"));
+        assert!(is_keepable_image_data_url("data:image/png;base64,AAA"));
     }
 
     #[test]

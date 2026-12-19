@@ -216,7 +216,6 @@ mod tests {
             content: content.into(),
             enabled: true,
             builtin: true,
-            locked: false,
             updated_at: 0,
         }
     }
@@ -358,38 +357,35 @@ mod tests {
 
     #[test]
     fn default_segments_cover_definition_and_builtin_tools() {
-        use crate::model::prompt::{DEFAULT_BUILTIN_TOOLS, DEFAULT_DEFINITION};
-        // Merged definition: main/sub-agent roles, scheduling and boundaries.
-        assert!(DEFAULT_DEFINITION.contains("子agent"));
-        assert!(DEFAULT_DEFINITION.contains("主agent"));
-        assert!(DEFAULT_DEFINITION.contains("回答"));
-        assert!(DEFAULT_DEFINITION.contains("agent spawn"));
-        assert!(DEFAULT_DEFINITION.contains("agent result"));
-        assert!(DEFAULT_DEFINITION.contains("任务单"));
-        assert!(DEFAULT_DEFINITION.contains("拆小派发"));
-        assert!(DEFAULT_DEFINITION.contains("上下文"));
-        // Safety, approval and AGENTS.md conventions are merged in too.
-        assert!(DEFAULT_DEFINITION.contains("只做用户要求的事"));
-        assert!(DEFAULT_DEFINITION.contains("工作目录"));
-        assert!(DEFAULT_DEFINITION.contains("密钥"));
-        assert!(DEFAULT_DEFINITION.contains("破坏性操作"));
-        assert!(DEFAULT_DEFINITION.contains("护栏"));
-        assert!(DEFAULT_DEFINITION.contains("AGENTS.md"));
-        assert!(DEFAULT_DEFINITION.contains("先用 bash 查看再更新"));
-        assert!(DEFAULT_DEFINITION.contains("本次变更涉及的文件与操作同步记录到 AGENTS.md"));
-        assert!(DEFAULT_DEFINITION.contains("复杂任务或项目"));
-        assert!(DEFAULT_DEFINITION.contains("主动用 agent spawn 派发子agent"));
-        assert!(DEFAULT_DEFINITION.contains("典型场景"));
+        use crate::model::prompt::DEFAULT_OPENING;
+        // Single opening segment: commander role, scheduling and boundaries.
+        assert!(DEFAULT_OPENING.contains("指挥型主 Agent"));
+        assert!(DEFAULT_OPENING.contains("子 Agent"));
+        assert!(DEFAULT_OPENING.contains("回答"));
+        assert!(DEFAULT_OPENING.contains("agent spawn"));
+        assert!(DEFAULT_OPENING.contains("agent result"));
+        assert!(DEFAULT_OPENING.contains("派发"));
+        assert!(DEFAULT_OPENING.contains("上下文"));
+        assert!(DEFAULT_OPENING.contains("子 Agent 禁再 `spawn`"));
+        // Safety, approval and AGENTS.md conventions are part of the opening.
+        assert!(DEFAULT_OPENING.contains("安全"));
+        assert!(DEFAULT_OPENING.contains("密钥凭据"));
+        assert!(DEFAULT_OPENING.contains("破坏性操作"));
+        assert!(DEFAULT_OPENING.contains("AI 审批"));
+        assert!(!DEFAULT_OPENING.contains("手动审批"));
+        assert!(!DEFAULT_OPENING.contains("交回用户"));
+        assert!(DEFAULT_OPENING.contains("AGENTS.md"));
+        assert!(DEFAULT_OPENING.contains("固定六段"));
+        assert!(DEFAULT_OPENING.contains("禁重读"));
         // Built-in tool introduction and MCP tool loading.
-        assert!(DEFAULT_BUILTIN_TOOLS.contains("内置工具"));
+        assert!(DEFAULT_OPENING.contains("内置工具"));
         for tool in ["bash", "agent", "toolbox", "skill"] {
-            assert!(DEFAULT_BUILTIN_TOOLS.contains(&format!("  - {tool}：")));
+            assert!(DEFAULT_OPENING.contains(&format!("  - `{tool}`：")));
         }
-        assert!(DEFAULT_BUILTIN_TOOLS.contains("MCP"));
-        assert!(DEFAULT_BUILTIN_TOOLS.contains("servers / tools / describe"));
-        assert!(DEFAULT_BUILTIN_TOOLS.contains("只能通过 skill 工具获取"));
-        assert!(!DEFAULT_BUILTIN_TOOLS.contains("可用 skill（"));
-        for text in [DEFAULT_DEFINITION, DEFAULT_BUILTIN_TOOLS] {
+        assert!(DEFAULT_OPENING.contains("MCP"));
+        assert!(DEFAULT_OPENING.contains("servers`/`tools`/`describe"));
+        assert!(DEFAULT_OPENING.contains("`skill`：加载可复用专业流程"));
+        for text in [DEFAULT_OPENING] {
             assert!(!text.contains("memory"));
             assert!(!text.contains("记忆"));
             assert!(!text.contains("{{"));

@@ -1,7 +1,0 @@
-spawn1 out dispatched sub-agent run eec6d5edd04de0910a0d8da38261a051 (model mock-model); use the agent tool with op=result / op=steer / op=abort
-list out {"runs":[{"error":null,"model":"mock-model","run_id":"eec6d5edd04de0910a0d8da38261a051","status":"aborted","task":"[slow]","tokens":0,"turns":1}]}
-result out not found: role run 
-fourth out dispatched sub-agent run be09202f03c463cb1c512a6a71b904e4 (model mock-model); use the agent tool with op=result / op=steer / op=abort
-diag {'bad_messages': 0, 'cache_hit_ratio': 0.6322769681548307, 'cache_warn_ratio': 0.30000001192092896, 'cached_tokens': 16400, 'compact_boundary_misses': 1, 'compact_boundary_prompt_tokens': 20, 'keep_llm_raw': True, 'mcp_servers': 1, 'non_loopback': False, 'orphan_roles': 0, 'prompt_tokens': 25938, 'retention_days': 0, 'schema_version': 64, 'sessions': 60, 'version': '1.1.0'}
-stats {'threads': 7, 'fds': 21, 'children': [(2517094, '/usr/bin/python3 /tmp/ema-test/mcp_serve')], 'rss': 22933504}
-role_runs [('eec6d5edd04de0910a0d8da38261a051', 'mock-model', 'aborted'), ('e2118e73869e82a468e4c34cd62d715e', 'mock-model', 'aborted'), ('3101d82e695bd2bbb2684e58ee412c6e', 'mock-model', 'aborted'), ('84e8f909b5d0e9db11905b851c135342', 'mock-model', 'aborted'), ('be09202f03c463cb1c512a6a71b904e4', 'mock-model', 'aborted')]

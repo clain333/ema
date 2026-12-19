@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{id}", get(detail).patch(patch).delete(remove))
         .route("/sessions/{id}/messages", get(messages))
         .route("/sessions/{id}/draft", get(get_draft).put(put_draft))
+        .route("/sessions/{id}/queued", get(get_queued).put(put_queued))
         .route("/sessions/{id}/stats", get(stats))
         .route("/sessions/{id}/fork", post(fork))
         .route("/sessions/{id}/audit", get(audit))
@@ -144,6 +145,34 @@ async fn put_draft(
         "text": body.text,
     });
     state.hub.broadcast(&sid, frame).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct QueuedBody {
+    #[serde(default)]
+    items: Vec<crate::model::session::QueuedPrompt>,
+}
+
+async fn get_queued(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let sid = SessionId::from_db(id);
+    let session = state.store.get_session(&sid).await?;
+    Ok(Json(json!({"items": session.queued_after_run()})))
+}
+
+async fn put_queued(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<QueuedBody>,
+) -> Result<Json<Value>, ApiError> {
+    let sid = SessionId::from_db(id);
+    state
+        .store
+        .set_session_queued_after_run(&sid, &body.items)
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 

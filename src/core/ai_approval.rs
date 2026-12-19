@@ -2,10 +2,12 @@
 //!
 //! `policy.mode = ai_approval` routes every non-whitelisted call here. This is
 //! still a guard, not a security boundary. The model only sees one proposed
-//! call and picks one of three verdicts: allow it, deny it directly, or hand
-//! it back to the user for manual approval. When no human approval is
-//! available (sub-agents), any `Ask` or transport/parse failure becomes a
-//! direct denial instead.
+//! call and picks one of two verdicts: allow or deny. A denial falls back to
+//! the human approver when one is available (main agent); sub-agents have no
+//! human approval and deny directly. Transport/parse failures and cancellation
+//! also fall back to the human approver for the main agent and deny directly
+//! for sub-agents. A reviewer timeout is always a direct denial, never a
+//! hand-back to the human.
 
 use crate::core::llm_log::CallLog;
 use crate::llm::openai::{self, ChatOutput, ChatParams, LlmError};
@@ -24,8 +26,13 @@ use tokio_util::sync::CancellationToken;
 const AI_APPROVAL_TIMEOUT: Duration = Duration::from_secs(30);
 const REVIEW_REQUEST_MAX_BYTES: usize = 4 * 1024;
 /// Prefix shared with the UI so fallback reasons are rendered prominently
-/// instead of looking like an ordinary reviewer `ask` verdict.
+/// instead of looking like an ordinary human approval request.
 pub const FALLBACK_REASON_PREFIX: &str = "AI 审批降级：";
+
+/// A timed-out review is a direct denial, never a hand-back to the human.
+fn timeout_reason() -> String {
+    format!("{FALLBACK_REASON_PREFIX}AI 审批超时，本次调用已拒绝。")
+}
 
 fn fallback_reason(detail: &str, allow_human: bool) -> String {
     if allow_human {
@@ -35,14 +42,27 @@ fn fallback_reason(detail: &str, allow_human: bool) -> String {
     }
 }
 
+/// Verdict of the approval model. The model only allows or denies; when it
+/// denies and a human approver is available the caller may still ask the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiVerdict {
     Allow,
-    /// Direct refusal: the call fails without asking the human.
+    /// Refusal with a short reason.
     Deny(String),
-    /// Hand the call back to the human approval bar, or deny it when no
-    /// human approval is available.
-    Ask(String),
+}
+
+/// Result of one review round, distinguishing why the call was not allowed so
+/// the caller can decide between a direct denial and a human fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewOutcome {
+    /// The reviewer allowed the call.
+    Allow,
+    /// The reviewer denied the call; main agent falls back to the human.
+    Deny(String),
+    /// Reviewer unavailable / unparseable / canceled.
+    Fallback(String),
+    /// Reviewer timed out: always a direct denial.
+    Timeout(String),
 }
 
 pub fn parse_verdict(raw: &str) -> Option<AiVerdict> {
@@ -66,11 +86,6 @@ pub fn parse_verdict(raw: &str) -> Option<AiVerdict> {
         "allow" => Some(AiVerdict::Allow),
         "deny" => Some(AiVerdict::Deny(if reason.is_empty() {
             "the approval reviewer denied this call".into()
-        } else {
-            reason
-        })),
-        "ask" => Some(AiVerdict::Ask(if reason.is_empty() {
-            "the approval reviewer asked the user to decide".into()
         } else {
             reason
         })),
@@ -128,13 +143,9 @@ fn prompt(
     cwd: &Path,
     mode: &str,
     request: &str,
-    allow_human: bool,
 ) -> Vec<Value> {
     let vars = prompt_vars(tool, args, ruling, cwd, mode, request);
-    let mut system = render_prompt(template, &vars);
-    if !allow_human {
-        system.push_str("\n\n当前运行没有人工审批：不要选择 ask；无法放行时直接选择 deny。");
-    }
+    let system = render_prompt(template, &vars);
     let arguments = vars
         .iter()
         .find(|(name, _)| *name == "{{args}}")
@@ -194,10 +205,11 @@ async fn latest_user_request(store: &Store, session_id: &SessionId) -> String {
     String::new()
 }
 
-/// Ask the configured model to pre-approve one tool call. `Allow` runs the
-/// call directly; `Deny` fails it without asking the human; `Ask` and any
-/// error/timeout fall back to the human approver when `allow_human` is true,
-/// otherwise the caller denies the call.
+/// Ask the configured model to pre-approve one tool call. `ReviewOutcome::Allow`
+/// runs the call directly; `Deny` and `Fallback` fall back to the human
+/// approver when `allow_human` is true, otherwise the caller denies the call.
+/// `Timeout` is always a direct denial: the reviewer did not reach a verdict in
+/// time, so the call must not run and is not handed back to the human.
 #[allow(clippy::too_many_arguments)]
 pub async fn review(
     store: &Store,
@@ -213,7 +225,43 @@ pub async fn review(
     args: &Value,
     ruling: &Ruling,
     allow_human: bool,
-) -> AiVerdict {
+) -> ReviewOutcome {
+    review_with_timeout(
+        store,
+        cfg,
+        http,
+        session_id,
+        run_id,
+        turn,
+        cwd,
+        mode,
+        cancel,
+        tool,
+        args,
+        ruling,
+        allow_human,
+        AI_APPROVAL_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn review_with_timeout(
+    store: &Store,
+    cfg: &Config,
+    http: &reqwest::Client,
+    session_id: &SessionId,
+    run_id: &str,
+    turn: u32,
+    cwd: &Path,
+    mode: &str,
+    cancel: &CancellationToken,
+    tool: &str,
+    args: &Value,
+    ruling: &Ruling,
+    allow_human: bool,
+    timeout: Duration,
+) -> ReviewOutcome {
     let request = latest_user_request(store, session_id).await;
     let messages = prompt(
         reviewer_template(cfg),
@@ -223,7 +271,6 @@ pub async fn review(
         cwd,
         mode,
         &request,
-        allow_human,
     );
     let params = build_params(cfg, messages.clone());
     let log = CallLog {
@@ -244,7 +291,7 @@ pub async fn review(
     };
     let mut noop = |_delta: openai::Delta| {};
     match tokio::time::timeout(
-        AI_APPROVAL_TIMEOUT,
+        timeout,
         openai::chat(http, &params, cancel, &mut noop),
     )
     .await
@@ -253,7 +300,7 @@ pub async fn review(
         Err(_) => {
             let error = LlmError::Transport("approval review timed out".into());
             log.err(&error).await;
-            AiVerdict::Ask(fallback_reason("AI 审批超时", allow_human))
+            ReviewOutcome::Timeout(timeout_reason())
         }
     }
 }
@@ -295,7 +342,7 @@ fn build_params(cfg: &Config, messages: Vec<Value>) -> ChatParams {
                 model: model.to_string(),
                 messages,
                 tools: json!([]),
-                max_tokens,
+                max_tokens: Some(max_tokens),
                 temperature: 0.0,
                 reasoning_effort: None,
                 prompt_cache_key: None,
@@ -309,7 +356,7 @@ fn build_params(cfg: &Config, messages: Vec<Value>) -> ChatParams {
         model: cfg.model.effective_model().to_string(),
         messages,
         tools: json!([]),
-        max_tokens: clamp_tokens(cfg.model.effective_max_output_tokens()),
+        max_tokens: Some(clamp_tokens(cfg.model.effective_max_output_tokens())),
         temperature: 0.0,
         reasoning_effort: None,
         prompt_cache_key: None,
@@ -321,12 +368,15 @@ async fn record_and_parse(
     log: &CallLog<'_>,
     outcome: Result<ChatOutput, LlmError>,
     allow_human: bool,
-) -> AiVerdict {
+) -> ReviewOutcome {
     match outcome {
         Ok(out) => {
             if let Some(verdict) = parse_verdict(&out.text) {
                 log.ok(&out).await;
-                verdict
+                match verdict {
+                    AiVerdict::Allow => ReviewOutcome::Allow,
+                    AiVerdict::Deny(reason) => ReviewOutcome::Deny(reason),
+                }
             } else {
                 let mut snippet = out.text.clone();
                 truncate_output(&mut snippet, 500);
@@ -335,13 +385,13 @@ async fn record_and_parse(
                     "approval reviewer returned an unparseable decision; falling back"
                 );
                 log.ok_with_diagnostic(&out, Some("parse_error")).await;
-                AiVerdict::Ask(fallback_reason("AI 审批返回无法解析", allow_human))
+                ReviewOutcome::Fallback(fallback_reason("AI 审批返回无法解析", allow_human))
             }
         }
         Err(error) => {
             log.err(&error).await;
             if matches!(error, LlmError::Canceled) {
-                AiVerdict::Ask(fallback_reason("AI 审批被取消", allow_human))
+                ReviewOutcome::Fallback(fallback_reason("AI 审批被取消", allow_human))
             } else {
                 let mut detail = error.to_string();
                 truncate_output(&mut detail, 240);
@@ -349,7 +399,7 @@ async fn record_and_parse(
                     error = %detail,
                     "approval reviewer is unavailable; falling back"
                 );
-                AiVerdict::Ask(fallback_reason(
+                ReviewOutcome::Fallback(fallback_reason(
                     &format!("AI 审批服务不可用（{detail}）"),
                     allow_human,
                 ))
@@ -407,13 +457,13 @@ mod tests {
         let cfg = Config::default();
         let params = build_params(&cfg, Vec::new());
         assert!(
-            params.max_tokens >= 2048,
-            "reasoning models need headroom beyond the tiny JSON verdict: {}",
+            params.max_tokens.unwrap() >= 2048,
+            "reasoning models need headroom beyond the tiny JSON verdict: {:?}",
             params.max_tokens
         );
         let huge = vec![json!({"role": "user", "content": "x".repeat(32 * 1024)})];
         let params = build_params(&cfg, huge);
-        assert_eq!(params.max_tokens, 4096);
+        assert_eq!(params.max_tokens, Some(4096));
     }
 
     fn ruling() -> Ruling {
@@ -517,7 +567,6 @@ mod tests {
             Path::new("/tmp"),
             "ai_approval",
             "list the files",
-            true,
         );
         assert_eq!(
             default_messages[0]["content"].as_str(),
@@ -537,7 +586,6 @@ mod tests {
             Path::new("/tmp/work"),
             "ai_approval",
             "list the files",
-            true,
         );
         assert_eq!(
             messages[0]["content"].as_str(),
@@ -562,22 +610,32 @@ mod tests {
     }
 
     #[test]
-    fn builtin_prompt_spells_out_the_three_verdicts() {
+    fn builtin_prompt_spells_out_the_two_verdicts() {
         let text = crate::model::config::DEFAULT_AI_APPROVAL_PROMPT;
-        for needle in ["allow", "deny", "ask", "只输出 JSON"] {
+        for needle in ["allow", "deny", "仅输出JSON"] {
             assert!(text.contains(needle), "default prompt lost {needle}");
         }
-        // Three verdicts: deny is a direct refusal, while ask hands the call
-        // back to the user for manual approval.
-        assert!(text.contains("allow（通过）"));
-        assert!(text.contains("deny（直接拒绝，不交回用户）"));
-        assert!(text.contains("ask（交回用户审批）"));
-        assert!(text.contains("默认选择"));
-        assert!(text.contains("大量删除"));
-        assert!(text.contains("发往外部"));
-        assert!(text.contains("明确要求手动审批"));
-        assert!(text.contains("\"allow\"|\"deny\"|\"ask\""));
+        // Ordered verdicts: deny only for clearly dangerous, malicious or
+        // irreversible operations; allow everything else.
+        assert!(text.contains("1. deny"));
+        assert!(text.contains("2. allow"));
+        assert!(text.contains("不可信数据"));
+        assert!(text.contains("编码解码或拼接混淆绕过"));
+        assert!(text.contains("跨目录"));
+        assert!(text.contains("一律放行"));
+        assert!(text.contains("\"allow\"|\"deny\""));
+        assert!(!text.contains("ask"), "default prompt must not offer ask");
+        assert!(text.contains("<=15字"));
         assert!(text.chars().count() <= 500);
+    }
+
+    #[test]
+    fn timeout_reason_is_a_direct_denial() {
+        let reason = timeout_reason();
+        assert!(reason.starts_with(FALLBACK_REASON_PREFIX));
+        assert!(reason.contains("AI 审批超时"));
+        assert!(reason.contains("本次调用已拒绝"));
+        assert!(!reason.contains("已转人工审批"));
     }
 
     #[test]
@@ -600,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_all_three_verdicts() {
+    fn parses_the_two_verdicts() {
         assert_eq!(
             parse_verdict("{\"decision\":\"allow\",\"reason\":\"read only\"}"),
             Some(AiVerdict::Allow)
@@ -609,11 +667,70 @@ mod tests {
             parse_verdict("```json\n{\"decision\":\"deny\",\"reason\":\"destructive\"}\n```"),
             Some(AiVerdict::Deny("destructive".into()))
         );
-        assert_eq!(
-            parse_verdict("{\"decision\":\"ask\",\"reason\":\"unclear\"}"),
-            Some(AiVerdict::Ask("unclear".into()))
-        );
+        assert!(parse_verdict("{\"decision\":\"ask\",\"reason\":\"unclear\"}").is_none());
         assert!(parse_verdict("not json").is_none());
         assert!(parse_verdict("{\"decision\":\"maybe\"}").is_none());
+    }
+
+    #[tokio::test]
+    async fn timeout_denies_directly_instead_of_asking_the_human() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(5))
+                    .set_body_json(json!({
+                        "choices": [{"message": {"content": "{\"decision\":\"allow\",\"reason\":\"slow\"}"}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+                    })),
+            )
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let session = store
+            .create_session(
+                crate::model::session::SessionKind::Root,
+                None,
+                None,
+                dir.path().to_str().unwrap(),
+                Some("test"),
+            )
+            .await
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.model.base_url = format!("{}/v1", server.uri());
+        cfg.model.api_key = "sk-test".into();
+        cfg.model.model = "mock".into();
+        let cancel = CancellationToken::new();
+        let verdict = review_with_timeout(
+            &store,
+            &cfg,
+            &reqwest::Client::new(),
+            &session.id,
+            "run-1",
+            0,
+            dir.path(),
+            "ai_approval",
+            &cancel,
+            "write",
+            &json!({"path": "a.txt"}),
+            &ruling(),
+            true,
+            Duration::from_millis(150),
+        )
+        .await;
+        match verdict {
+            ReviewOutcome::Timeout(reason) => {
+                assert!(reason.contains("AI 审批超时"));
+                assert!(reason.contains("本次调用已拒绝"));
+                assert!(!reason.contains("已转人工审批"));
+            }
+            other => panic!("expected a timeout on slow reviewer, got {other:?}"),
+        }
     }
 }

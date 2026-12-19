@@ -766,6 +766,77 @@
     }
   }
 
+  // ---------- notification chimes ----------
+  // Short WebAudio tones generated on the fly: no audio files, and WebAudio
+  // is not restricted by the page CSP. The AudioContext is created lazily and
+  // resumed on user gestures so autoplay policies do not silence the chime.
+  const chimes = (() => {
+    let ctx = null;
+
+    function getCtx() {
+      if (ctx) return ctx;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try { ctx = new AC(); } catch (_) { ctx = null; }
+      return ctx;
+    }
+
+    function resume(c) {
+      if (c && c.state === 'suspended' && c.resume) {
+        try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+      }
+    }
+
+    function unlock() {
+      const c = getCtx();
+      if (c) resume(c);
+    }
+
+    // Autoplay policies keep a fresh AudioContext suspended until a gesture.
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
+        window.addEventListener(ev, unlock, { passive: true, capture: true });
+      });
+    }
+
+    function tone(c, freq, startAt, dur, peak) {
+      const osc = c.createOscillator();
+      const gain = c.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, startAt);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.exponentialRampToValueAtTime(peak, startAt + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+      osc.connect(gain);
+      gain.connect(c.destination);
+      osc.start(startAt);
+      osc.stop(startAt + dur + 0.02);
+    }
+
+    const PATTERNS = {
+      // run finished: gentle rising two-note chime
+      done: [[660, 0, 0.16, 0.16], [880, 0.14, 0.22, 0.16]],
+      // approval needed: three quick, higher pulses
+      approval: [[988, 0, 0.1, 0.22], [988, 0.16, 0.1, 0.22], [1319, 0.32, 0.2, 0.22]],
+    };
+
+    function play(kind) {
+      const pattern = PATTERNS[kind] || PATTERNS.done;
+      const c = getCtx();
+      if (!c) return false;
+      try {
+        resume(c);
+        const t0 = (c.currentTime || 0) + 0.02;
+        for (const [freq, off, dur, peak] of pattern) tone(c, freq, t0 + off, dur, peak);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    return { play, unlock, patterns: PATTERNS };
+  })();
+
   // highlight helper for code viewer
   function highlightToHtml(text, lang) {
     return highlightCode(text || '', lang || '');
@@ -787,5 +858,6 @@
     api, ApiError, ws: WS,
     toast, openModal, closeTopModal, confirmDialog, promptDialog, copyText, refreshTimes, openMenu, closeMenu,
     modalStack,
+    chimes,
   });
 })();
